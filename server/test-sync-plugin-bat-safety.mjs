@@ -5,7 +5,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { TestRunner } from './test-helpers.mjs';
@@ -94,12 +94,25 @@ if (process.platform === 'win32') {
     mkdirSync(join(fixture, 'server', 'node_modules'));
     writeFileSync(join(target, rule), 'previous module rules');
     utimesSync(join(target, rule), cacheTime, cacheTime);
-    const setup = spawnSync(process.env.ComSpec, ['/d', '/c', 'setup-uemcp.bat project\\Fixture.uproject'], {
+    for (const args of [['init'], ['config', '--local', '--add', 'uemcp.publicProjectName', basename(fixture)]]) {
+      const result = spawnSync('git', args, { cwd: fixture, windowsHide: true });
+      if (result.status !== 0) throw new Error('Could not prepare fixture Git metadata');
+    }
+    writeFileSync(join(fixture, 'project', 'FirstDescriptor.uproject'), '{}');
+    const setup = spawnSync(process.env.ComSpec, ['/d', '/c', 'setup-uemcp.bat project\\FirstDescriptor.uproject'], {
       cwd: fixture, windowsHide: true, input: 'y\r\n', timeout: 60000, encoding: 'utf8',
-      env: { ...process.env, Path: [dirname(process.execPath), system32, join(system32, 'WindowsPowerShell', 'v1.0')].join(';'), TEMP: join(fixture, 'temp'), SETUP_AUTO_YES: '1' },
+      env: { ...process.env, TEMP: join(fixture, 'temp'), SETUP_AUTO_YES: '1' },
     });
     t.assert(setup.status === 0 && statSync(join(target, rule)).mtimeMs > cacheTime.getTime() &&
       readFileSync(join(target, rule), 'utf8') === 'changed module rules', 'setup overwrites old rules and invalidates a cached build', setup.stdout + setup.stderr);
+    writeFileSync(join(fixture, 'project', 'SecondDescriptor.uproject'), '{}');
+    const sync = spawnSync(process.env.ComSpec, ['/d', '/c', 'sync-plugin.bat project\\SecondDescriptor.uproject -y --no-marker'], {
+      cwd: fixture, windowsHide: true, timeout: 60000, encoding: 'utf8',
+      env: { ...process.env, TEMP: join(fixture, 'temp') },
+    });
+    const rules = readFileSync(join(fixture, '.git', 'info', 'forbidden-tokens'), 'utf8').split(/\r?\n/);
+    t.assert(sync.status === 0 && rules.includes('FirstDescriptor') && rules.includes('SecondDescriptor') && !rules.includes(basename(fixture)),
+      'real setup and sync protect new descriptors without relearning the owner-reviewed parent', sync.stdout + sync.stderr);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

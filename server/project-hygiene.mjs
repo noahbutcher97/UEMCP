@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 
@@ -45,17 +45,33 @@ export function registerProjectCodenames({
   if (parts.length >= 1) candidates.push(parts[parts.length - 1]);
   if (parts.length >= 2) candidates.push(parts[parts.length - 2]);
 
-  const targetsPath = resolveGitInfoPath(repoRoot, 'info/known-test-targets.txt');
+  return registerNames(candidates, repoRoot, 'known-test-targets.txt', stderr);
+}
+
+// Setup and sync receive the descriptor stem, which may differ from the folder.
+export function registerDeploymentCodenames(repoRoot, descriptor, parent, stderr = process.stderr) {
+  return registerNames([descriptor, parent], repoRoot, 'forbidden-tokens', stderr);
+}
+
+function registerNames(candidates, repoRoot, ledger, stderr) {
+  const result = { registered: [], skipped: [], warnings: [] };
+  const targetsPath = resolveGitInfoPath(repoRoot, 'info/' + ledger);
+  const config = spawnSync('git', ['-C', repoRoot, 'config', '--local', '--no-includes', '-z', '--get-all', 'uemcp.publicProjectName'], {
+    encoding: 'utf8', windowsHide: true,
+  });
+  const publicNames = new Set(config.status === 0 ? config.stdout.split('\0').map(name => name.toLowerCase()) : []);
   const existing = new Set();
+  let existingText = '';
   if (existsSync(targetsPath)) {
     try {
-      for (const line of readFileSync(targetsPath, 'utf8').split(/\r?\n/)) {
+      existingText = readFileSync(targetsPath, 'utf8');
+      for (const line of existingText.split(/\r?\n/)) {
         const t = line.trim();
         if (!t || t.startsWith('#')) continue;
         existing.add(t.toLowerCase());
       }
     } catch (err) {
-      const warning = `known-test-targets read failed: ${err.message}`;
+      const warning = `${ledger} read failed: ${err.message}`;
       result.warnings.push(warning);
       stderr.write(`[uemcp] WARN: ${warning}\n`);
     }
@@ -64,7 +80,7 @@ export function registerProjectCodenames({
   const toAdd = [];
   for (const c of candidates) {
     if (!c) continue;
-    if (/^[a-z]:$/i.test(c) || VERSION_PATTERN.test(c) || SKIP_LITERALS.has(c.toLowerCase())) {
+    if (/^[a-z]:$/i.test(c) || VERSION_PATTERN.test(c) || SKIP_LITERALS.has(c.toLowerCase()) || publicNames.has(c.toLowerCase())) {
       result.skipped.push(c);
       continue;
     }
@@ -76,9 +92,10 @@ export function registerProjectCodenames({
 
   try {
     mkdirSync(dirname(targetsPath), { recursive: true });
-    let prefix = '';
+    let prefix = existingText && !existingText.endsWith('\n') ? '\n' : '';
     if (!existsSync(targetsPath)) {
-      prefix =
+      prefix = ledger === 'forbidden-tokens' ?
+        '# Private project names and regex: rules for this checkout.\n' :
         '# .git/info/known-test-targets.txt\n' +
         '# Codenames captured by UEMCP project attachment.\n' +
         '# Auto-merged into .git/info/forbidden-tokens by .githooks/pre-commit.\n' +
@@ -86,9 +103,9 @@ export function registerProjectCodenames({
     }
     appendFileSync(targetsPath, prefix + toAdd.join('\n') + '\n', 'utf8');
     result.registered.push(...toAdd);
-    for (const c of toAdd) stderr.write(`[uemcp] Registered project codename ${c} to known-test-targets\n`);
+    for (const c of toAdd) stderr.write(`[uemcp] Registered project codename ${c} to ${ledger}\n`);
   } catch (err) {
-    const warning = `known-test-targets write failed: ${err.message}`;
+    const warning = `${ledger} write failed: ${err.message}`;
     result.warnings.push(warning);
     stderr.write(`[uemcp] WARN: ${warning}\n`);
   }
