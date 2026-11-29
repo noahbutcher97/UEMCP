@@ -1,5 +1,6 @@
 // Copyright Noah Butcher. All Rights Reserved.
 #include "EdgeCaseHandlers.h"
+#include "OwnedPieHandlers.h"
 
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
@@ -293,8 +294,16 @@ namespace UEMCP
 
 		// ── start_pie / stop_pie / is_pie_running ─────────────
 
+		bool RejectMisroutedPieGuard(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
+		{
+			if (!Params || (!Params->HasField(TEXT("session_id")) && !Params->HasField(TEXT("expected_ownership_epoch")))) return false;
+			BuildErrorResponse(OutResponse, TEXT("A session guard requires the start_pie_owned or stop_pie_owned wire command."), TEXT("PIE_GUARDED_COMMAND_REQUIRED"));
+			return true;
+		}
+
 		void HandleStartPie(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
 		{
+			if (RejectMisroutedPieGuard(Params, OutResponse)) return;
 			if (!GEditor)
 			{
 				BuildErrorResponse(OutResponse, TEXT("GEditor is null"), TEXT("NO_EDITOR"));
@@ -356,8 +365,9 @@ namespace UEMCP
 			BuildSuccessResponse(OutResponse, Result);
 		}
 
-		void HandleStopPie(const TSharedPtr<FJsonObject>& /*Params*/, TSharedPtr<FJsonObject>& OutResponse)
+		void HandleStopPie(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
 		{
+			if (RejectMisroutedPieGuard(Params, OutResponse)) return;
 			if (!GEditor)
 			{
 				BuildErrorResponse(OutResponse, TEXT("GEditor is null"), TEXT("NO_EDITOR"));
@@ -1126,6 +1136,7 @@ namespace UEMCP
 
 	void RegisterEdgeCaseHandlers(FMCPCommandRegistry& Registry)
 	{
+		RegisterOwnedPieHandlers(Registry);
 		Registry.Register(TEXT("get_editor_state"),        &HandleGetEditorState);
 		Registry.Register(TEXT("open_map"),                &HandleOpenMap);
 		Registry.Register(TEXT("start_pie"),               &HandleStartPie);

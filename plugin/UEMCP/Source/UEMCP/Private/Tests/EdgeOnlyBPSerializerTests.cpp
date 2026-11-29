@@ -10,6 +10,7 @@
 #include "Engine/Blueprint.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/EngineVersion.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/StrongObjectPtr.h"
@@ -132,7 +133,22 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPOraclePinDefaultSupplementTest,
 bool FUEMCPOraclePinDefaultSupplementTest::RunTest(const FString& Parameters)
 {
 	using namespace UEMCP::SerializationOracleTests;
+	TStrongObjectPtr<UBlueprint> Owner;
+	TWeakObjectPtr<UBlueprint> Blueprint;
+	TWeakObjectPtr<UEdGraphNode> Node;
+	ON_SCOPE_EXIT
+	{
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		TestTrue(TEXT("Serializer owner keeps Blueprint and node live"), Blueprint.IsValid() && Node.IsValid());
+		Owner.Reset();
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		TestFalse(TEXT("Serializer Blueprint releases with final owner"), Blueprint.IsValid());
+		TestFalse(TEXT("Serializer graph node releases with final owner"), Node.IsValid());
+	};
 	FFixture Fixture;
+	Owner.Reset(Fixture.Blueprint.Get());
+	Blueprint = Owner.Get();
+	Node = Fixture.Value->GetOwningNode();
 	TestTrue(TEXT("Linked pins belong to the same graph"), Fixture.Empty->GetOwningNode()->GetOuter() == Fixture.Linked->GetOwningNode()->GetOuter());
 	TestTrue(TEXT("Nested defaults belong to a separate graph"), Fixture.NestedValue->GetOwningNode()->GetOuter() != Fixture.Linked->GetOwningNode()->GetOuter());
 	FString TopologyBefore;

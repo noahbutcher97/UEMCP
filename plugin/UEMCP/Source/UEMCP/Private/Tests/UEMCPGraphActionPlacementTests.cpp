@@ -22,6 +22,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UEMCPFixtureLifetime.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPGraphActionPlacement, "UEMCP.GraphActions.AssetPlacement",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -30,28 +31,75 @@ bool FUEMCPGraphActionPlacement::RunTest(const FString&)
 {
 	if (!TestTrue(TEXT("Idle editor transaction"), GEditor && GEditor->Trans && !GEditor->Trans->IsActive() && !GUndo)) return false;
 	const FString Root = TEXT("/Game/__UEMCPTests/Action_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	TArray<UObject*> Assets;
-	ON_SCOPE_EXIT
+	UEMCP::Tests::FScopedFixtureHistory History;
+	// Observe the public registry callbacks, including the old action whose path is reused.
+	IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+	struct FRegistrationCounts { int32 Creates = 0; int32 Deletes = 0; };
+	TMap<TWeakObjectPtr<UObject>, FRegistrationCounts> InputRegistrations;
+	auto ObserveInput = [&](UObject* Asset, bool bCreated)
 	{
-		for (UObject* Asset : Assets)
+		if (Asset->IsA<UInputAction>() && Asset->GetOutermost()->GetName().StartsWith(Root + TEXT("/")))
 		{
-			FAssetRegistryModule::AssetDeleted(Asset);
-			Asset->GetOutermost()->SetDirtyFlag(false);
-			Asset->ClearFlags(RF_Public | RF_Standalone);
+			auto& Counts = InputRegistrations.FindOrAdd(TWeakObjectPtr<UObject>(Asset));
+			if (bCreated) ++Counts.Creates;
+			else ++Counts.Deletes;
 		}
 	};
-	auto* Pawn = FKismetEditorUtilities::CreateBlueprint(APawn::StaticClass(), CreatePackage(*(Root + TEXT("/BP_Pawn"))),
+	const auto Added = Registry.OnInMemoryAssetCreated().AddLambda([&](UObject* Asset) { ObserveInput(Asset, true); });
+	const auto Deleted = Registry.OnInMemoryAssetDeleted().AddLambda([&](UObject* Asset) { ObserveInput(Asset, false); });
+	ON_SCOPE_EXIT
+	{
+		Registry.OnInMemoryAssetCreated().Remove(Added);
+		Registry.OnInMemoryAssetDeleted().Remove(Deleted);
+		for (const auto& Registration : InputRegistrations)
+		{
+			TestEqual(TEXT("One creation per observed input action"), Registration.Value.Creates, 1);
+			TestEqual(TEXT("One withdrawal per observed input action"), Registration.Value.Deletes, 1);
+		}
+	};
+	TArray<TStrongObjectPtr<UPackage>> Packages;
+	TArray<TStrongObjectPtr<UObject>> Assets;
+	TSet<UObject*> Published;
+	auto OwnPackage = [&](const FString& Name)
+	{
+		UPackage* Package = CreatePackage(*Name);
+		Packages.Emplace(Package);
+		return Package;
+	};
+	auto Publish = [&](UObject* Asset)
+	{
+		Assets.Emplace(Asset);
+		Published.Add(Asset);
+		FAssetRegistryModule::AssetCreated(Asset);
+	};
+	auto Withdraw = [&](UObject* Asset)
+	{
+		if (Published.Remove(Asset)) FAssetRegistryModule::AssetDeleted(Asset);
+	};
+	ON_SCOPE_EXIT
+	{
+		History.ReleaseTransactions();
+		for (const auto& Asset : Assets)
+		{
+			Withdraw(Asset.Get());
+			Asset->ClearFlags(RF_Public | RF_Standalone);
+		}
+		for (const auto& Package : Packages)
+		{
+			if (Package.IsValid()) UEMCP::Tests::ReleaseFixturePackageFlags(*Package.Get());
+		}
+	};
+	auto* Pawn = FKismetEditorUtilities::CreateBlueprint(APawn::StaticClass(), OwnPackage(Root + TEXT("/BP_Pawn")),
 		TEXT("BP_Pawn"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
-	if (!TestNotNull(TEXT("Pawn"), Pawn) || !TestTrue(TEXT("Event graph"), Pawn->UbergraphPages.Num() == 1)) return false;
-	Assets.Add(Pawn);
-	FAssetRegistryModule::AssetCreated(Pawn);
+	if (!TestNotNull(TEXT("Pawn"), Pawn)) return false;
+	Publish(Pawn);
+	if (!TestTrue(TEXT("Event graph"), Pawn->UbergraphPages.Num() == 1)) return false;
 	auto* EventGraph = Pawn->UbergraphPages[0].Get();
 	auto& Database = FBlueprintActionDatabase::Get();
 	auto CreateAction = [&](const TCHAR* Folder)
 	{
-		auto* Action = NewObject<UInputAction>(CreatePackage(*(Root + Folder + TEXT("/Interact"))), TEXT("Interact"), RF_Public | RF_Standalone | RF_Transactional);
-		Assets.Add(Action);
-		FAssetRegistryModule::AssetCreated(Action);
+		auto* Action = NewObject<UInputAction>(OwnPackage(Root + Folder + TEXT("/Interact")), TEXT("Interact"), RF_Public | RF_Standalone | RF_Transactional);
+		Publish(Action);
 		// The targeted refresh exercises the warm registration used in the duplicate reproduction.
 		Database.RefreshAssetActions(Action);
 		return Action;
@@ -59,10 +107,6 @@ bool FUEMCPGraphActionPlacement::RunTest(const FString&)
 	auto* Left = CreateAction(TEXT("/Left"));
 	auto* Right = CreateAction(TEXT("/Right"));
 	Right->ValueType = EInputActionValueType::Axis2D;
-	TStrongObjectPtr<UTransactor> Previous(GEditor->Trans.Get());
-	TStrongObjectPtr<UTransBuffer> History(NewObject<UTransBuffer>());
-	History->Initialize(8 * 1024 * 1024);
-	TGuardValue<decltype(GEditor->Trans)> Isolate(GEditor->Trans, History.Get());
 
 	using FJson = TSharedPtr<FJsonObject>;
 	auto Invoke = [&](const TCHAR* Command, const FJson& Args, const TCHAR* ExpectedError = nullptr) -> FJson
@@ -246,12 +290,17 @@ bool FUEMCPGraphActionPlacement::RunTest(const FString&)
 	const FString OriginalPath = Left->GetPathName();
 	auto* OriginalPackage = Left->GetOutermost();
 	const FString PriorReplacement = Id(Find(Pawn, EventGraph, OriginalPath));
-	FAssetRegistryModule::AssetDeleted(Left);
+	Withdraw(Left);
 	if (!TestTrue(TEXT("Retire prior object while its node still holds it"),
 		Left->Rename(TEXT("OldInteract"), nullptr, REN_DontCreateRedirectors | REN_NonTransactional))) return false;
 	auto* Replacement = NewObject<UInputAction>(OriginalPackage, TEXT("Interact"), RF_Public | RF_Standalone | RF_Transactional);
-	Assets.Add(Replacement);
-	FAssetRegistryModule::AssetCreated(Replacement);
+	Publish(Replacement);
+	TestEqual(TEXT("Three input action identities announced"), InputRegistrations.Num(), 3);
+	for (UInputAction* Action : { Left, Right, Replacement })
+	{
+		TestTrue(TEXT("Published action has its own registry identity"),
+			InputRegistrations.Contains(TWeakObjectPtr<UObject>(Action)));
+	}
 	Database.RefreshAssetActions(Replacement);
 	TestEqual(TEXT("Replacement has identical canonical path"), OriginalPath, Replacement->GetPathName());
 	Invoke(TEXT("place_graph_action"), Edit(Pawn, EventGraph, PriorReplacement), TEXT("STALE_GRAPH_ACTION"));
@@ -272,10 +321,9 @@ bool FUEMCPGraphActionPlacement::RunTest(const FString&)
 	auto* Factory = NewObject<UAnimBlueprintFactory>();
 	Factory->TargetSkeleton = Clip->GetSkeleton();
 	auto* Anim = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(),
-		CreatePackage(*(Root + TEXT("/ABP_Player"))), TEXT("ABP_Player"), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
+		OwnPackage(Root + TEXT("/ABP_Player")), TEXT("ABP_Player"), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
 	if (!TestNotNull(TEXT("Animation Blueprint"), Anim)) return false;
-	Assets.Add(Anim);
-	FAssetRegistryModule::AssetCreated(Anim);
+	Publish(Anim);
 	auto* AnimGraph = FindObject<UEdGraph>(Anim, TEXT("AnimGraph"));
 	if (!TestNotNull(TEXT("Top-level animation graph"), AnimGraph)) return false;
 	Database.RefreshAssetActions(Clip);
@@ -294,9 +342,8 @@ bool FUEMCPGraphActionPlacement::RunTest(const FString&)
 	if (!Empty) return false;
 	TestEqual(TEXT("Empty player remains unbound"), Empty->GetStringField(TEXT("source_asset_path")), FString());
 	Factory->TargetSkeleton = LoadObject<USkeleton>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube_Skeleton.SkeletalCube_Skeleton"));
-	auto* ChangedClip = DuplicateObject<UAnimSequence>(Clip, CreatePackage(*(Root + TEXT("/ChangingClip"))), TEXT("ChangingClip"));
-	Assets.Add(ChangedClip);
-	FAssetRegistryModule::AssetCreated(ChangedClip);
+	auto* ChangedClip = DuplicateObject<UAnimSequence>(Clip, OwnPackage(Root + TEXT("/ChangingClip")), TEXT("ChangingClip"));
+	Publish(ChangedClip);
 	Database.RefreshAssetActions(ChangedClip);
 	const FString ChangedId = Id(Find(Anim, AnimGraph, ChangedClip->GetPathName()));
 	if (ChangedId.IsEmpty() || !TestTrue(TEXT("Undo to retain a pending Redo"), History->Undo())) return false;
@@ -306,10 +353,9 @@ bool FUEMCPGraphActionPlacement::RunTest(const FString&)
 	TestEqual(TEXT("Stale live skeleton leaves graph unchanged"), UEMCP::GraphTopologyRevision(AnimGraph), BeforeRefusal);
 	TestTrue(TEXT("Live incompatibility preserves the user's pending Redo"), History->Redo());
 	auto* Other = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(),
-		CreatePackage(*(Root + TEXT("/ABP_Other"))), TEXT("ABP_Other"), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
+		OwnPackage(Root + TEXT("/ABP_Other")), TEXT("ABP_Other"), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
 	if (!TestNotNull(TEXT("Incompatible animation Blueprint"), Other)) return false;
-	Assets.Add(Other);
-	FAssetRegistryModule::AssetCreated(Other);
+	Publish(Other);
 	auto* OtherGraph = FindObject<UEdGraph>(Other, TEXT("AnimGraph"));
 	if (!TestNotNull(TEXT("Incompatible graph"), OtherGraph)) return false;
 	const auto Revision = UEMCP::GraphTopologyRevision(OtherGraph);

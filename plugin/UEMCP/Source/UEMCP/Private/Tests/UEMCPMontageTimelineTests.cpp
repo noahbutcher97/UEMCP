@@ -1,6 +1,7 @@
 // Copyright Noah Butcher. All Rights Reserved.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
@@ -8,6 +9,7 @@
 #include "MCPCommandRegistry.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "UEMCPAnimationFixtureChecks.h"
 #include "UObject/StrongObjectPtr.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPMontageTimeline, "UEMCP.Animation.MontageTimeline",
@@ -16,6 +18,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPMontageTimeline, "UEMCP.Animation.Montage
 bool FUEMCPMontageTimeline::RunTest(const FString&)
 {
 	if (!TestTrue(TEXT("Idle Undo history"), GEditor && GEditor->Trans && !GEditor->Trans->IsActive() && !GUndo)) return false;
+	UEMCP::Tests::FAnimationFixtureCaller Caller(*this);
+	if (!Caller.SeedRedo()) return false;
+	UEMCP::Tests::FScopedFixtureHistory History;
 	const FString Name = TEXT("AM_Timeline_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	auto Invoke = [](const TCHAR* Command, const TSharedPtr<FJsonObject>& Args)
 	{
@@ -27,15 +32,28 @@ bool FUEMCPMontageTimeline::RunTest(const FString&)
 	Args->SetStringField(TEXT("name"), Name);
 	Args->SetStringField(TEXT("path"), TEXT("/Game/__UEMCPTests"));
 	Args->SetStringField(TEXT("anim_sequence"), TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/Tutorial_Walk_Fwd"));
-	const FString Path = TEXT("/Game/__UEMCPTests/") + Name + TEXT(".") + Name;
+	const FString PackagePath = TEXT("/Game/__UEMCPTests/") + Name;
+	const FString Path = PackagePath + TEXT(".") + Name;
+	if (!TestNull(TEXT("Fixture destination is new"), FindPackage(nullptr, *PackagePath))) return false;
+	UAnimMontage* Montage = nullptr;
+	ON_SCOPE_EXIT
+	{
+		History.ReleaseTransactions();
+		if (Montage)
+		{
+			FAssetRegistryModule::AssetDeleted(Montage);
+			Montage->ClearFlags(RF_Public | RF_Standalone);
+		}
+		if (UPackage* Package = FindPackage(nullptr, *PackagePath))
+			UEMCP::Tests::ReleaseFixturePackageFlags(*Package);
+	};
 	Invoke(TEXT("create_montage"), Args);
-	auto* Montage = FindObject<UAnimMontage>(nullptr, *Path);
+	Montage = FindObject<UAnimMontage>(nullptr, *Path);
 	if (!TestNotNull(TEXT("Created montage"), Montage)) return false;
-	ON_SCOPE_EXIT { FAssetRegistryModule::AssetDeleted(Montage); Montage->GetOutermost()->SetDirtyFlag(false); Montage->ClearFlags(RF_Public | RF_Standalone); };
-	TStrongObjectPtr<UTransactor> Prior(GEditor->Trans.Get());
-	TStrongObjectPtr<UTransBuffer> History(NewObject<UTransBuffer>());
-	History->Initialize(8 * 1024 * 1024);
-	TGuardValue<decltype(GEditor->Trans)> ScopedHistory(GEditor->Trans, History.Get());
+	const FAnimSegment* Segment = Montage->SlotAnimTracks.IsEmpty() ? nullptr : Montage->SlotAnimTracks[0].AnimTrack.GetSegmentAtTime(0.f);
+	UAnimSequenceBase* SourceClip = Segment ? Segment->GetAnimReference() : nullptr;
+	if (!TestNotNull(TEXT("Montage references its source clip"), SourceClip)) return false;
+	Caller.Retain(*Montage, *SourceClip);
 	Args->SetStringField(TEXT("asset_path"), Path);
 	const double End = Montage->CalculateSequenceLength();
 	Args->SetNumberField(TEXT("time"), End);

@@ -14,9 +14,12 @@ await check('two complete start runtime stop cycles with exact actor and typed p
   const f = await fixture(); const result = await run(f);
   assert.equal(result.status, 'passed'); assert.equal(result.cycles.length, 2);
   assert.deepEqual(result.cycles.map(c => c.actor), [actor, actor]);
-  assert.equal(f.fake.callsFor('start_pie').length, 4); // includes two ALREADY_RUNNING probes
-  assert.equal(f.fake.callsFor('stop_pie').length, 2);
+  assert.equal(f.fake.callsFor('start_pie_owned').length, 4); // includes two idempotent replay probes
+  assert.equal(f.fake.callsFor('stop_pie_owned').length, 2);
   assert.equal(f.fake.callsFor('get_pie_actor_state').length, 8);
+  assert.equal(new Set(result.cycles.map(c => c.session_id)).size, 2);
+  assert.deepEqual(f.fake.callsFor('stop_pie_owned').map(c => c.params.session_id), result.cycles.map(c => c.session_id));
+  assert.equal(f.fake.callsFor('start_pie').length + f.fake.callsFor('stop_pie').length, 0);
   assert.equal(f.callbacks.reconcile.length, 0);
   assert.ok(f.fake.calls.every(c => c.timeoutMs > 0 && c.timeoutMs <= 1000));
   assert.equal(f.context.getInFlightMutationCount(), 0);
@@ -30,6 +33,42 @@ await check('asynchronous start and stop are polled until observed', async () =>
   });
   const result = await run(f);
   assert.equal(result.cycles.length, 2); assert.equal(reads, 11);
+});
+await check('replacement with the same runtime world survives guarded lifecycle cleanup', async () => {
+  const f = await fixture(); const respond = f.fake._responses.get('get_pie_actor_state');
+  f.fake.on('get_pie_actor_state', (...args) => {
+    const result = respond(...args);
+    if (result.status === 'success') f.replaceSession();
+    return result;
+  });
+  await assert.rejects(run(f), error => error.code === 'PIE_SESSION_CONFLICT' && error.cleanup.foreignSessionPreserved);
+  assert.equal(f.callbacks.reconcile.length, 0);
+  assert.deepEqual((await f.cm.send('tcp-55558', 'get_pie_session_state', {}, { skipCache: true })).result, running);
+});
+await check('reconciliation after a lost start reply preserves the replacement', async () => {
+  const f = await fixture();
+  const begin = f.fake._responses.get('start_pie_owned');
+  f.fake.on('start_pie_owned', (...args) => {
+    begin(...args); f.replaceSession();
+    throw Object.assign(new Error('lost reply'), { code: 'SOCKET_ERROR' });
+  });
+  await assert.rejects(run(f), error => error.code === 'SOCKET_ERROR' && error.cleanup.stopped);
+  const params = f.fake.callsFor('start_pie_owned')[0].params;
+  const [reconcile] = f.callbacks.reconcile;
+  assert.equal(reconcile.session_id, params.session_id);
+  assert.equal(reconcile.ownership_epoch, params.expected_ownership_epoch);
+  assert.deepEqual((await f.cm.send('tcp-55558', 'get_pie_session_state', {}, { skipCache: true })).result, running);
+});
+await check('editor restart between start and stop rejects the previous ownership epoch', async () => {
+  const f = await fixture(); const respond = f.fake._responses.get('get_pie_actor_state');
+  f.fake.on('get_pie_actor_state', (...args) => {
+    const result = respond(...args);
+    if (result.status === 'success') { f.restartEditor(); f.replaceSession(); }
+    return result;
+  });
+  await assert.rejects(run(f), error => error.code === 'PIE_OWNERSHIP_EPOCH_CHANGED' && !error.cleanup.stopped);
+  assert.equal(f.callbacks.reconcile.length, 0);
+  assert.deepEqual((await f.cm.send('tcp-55558', 'get_pie_session_state', {}, { skipCache: true })).result, running);
 });
 for (const [field, mutate] of [
   ['name', a => { a.resolved.name = 'Wrong'; }],
@@ -50,7 +89,7 @@ for (const [field, mutate] of [
       return result.status === 'success' ? success(wrong) : result;
     });
     await assert.rejects(run(f), error => error.code === 'PIE_ORACLE_MISMATCH' && error.cleanup?.stopped === true);
-    assert.equal(f.fake.callsFor('stop_pie').length, 1);
+    assert.equal(f.fake.callsFor('stop_pie_owned').length, 1);
     assert.equal(f.callbacks.reconcile.length, 0);
   });
 }
@@ -68,14 +107,19 @@ for (const [field, mutate] of [
     const f = await fixture(); const wrong = structuredClone(running); mutate(wrong);
     let reads = 0; f.fake.on('get_pie_session_state', () => success(++reads === 2 ? wrong : stopped));
     await assert.rejects(run(f), { code: 'PIE_ORACLE_MISMATCH' });
-    assert.equal(f.fake.callsFor('stop_pie').length, 0);
-    assert.equal(f.callbacks.reconcile.length, 1);
+    assert.equal(f.fake.callsFor('stop_pie_owned').length, 1);
+    assert.equal(f.callbacks.reconcile.length, 0);
   });
 }
 await check('initial running PIE fails without stopping an existing session', async () => {
   const f = await fixture(); f.fake.on('get_pie_session_state', success(running));
   await assert.rejects(run(f), { code: 'PIE_ORACLE_MISMATCH' });
-  assert.equal(f.fake.callsFor('start_pie').length, 0); assert.equal(f.fake.callsFor('stop_pie').length, 0);
+  assert.equal(f.fake.callsFor('start_pie_owned').length, 0); assert.equal(f.fake.callsFor('stop_pie_owned').length, 0);
+  const refused = await fixture();
+  refused.fake.on('start_pie_owned', wireError('PIE_VIEWPORT_UNAVAILABLE'));
+  await assert.rejects(run(refused), { code: 'PIE_VIEWPORT_UNAVAILABLE' });
+  assert.equal(refused.fake.callsFor('stop_pie_owned').length, 0);
+  assert.equal(refused.callbacks.reconcile.length, 0);
 });
 for (const field of ['name', 'class', 'location', 'rotation', 'scale', 'CustomTimeDilation', 'missingActorName', 'mapPath']) {
   await check(`incomplete oracle ${field} fails before host verification`, async () => {
@@ -104,20 +148,20 @@ await check('success-shaped missing actor cannot pass the negative probe', async
 await check('start polling deadline reconciles a pending request instead of trusting a stopped snapshot', async () => {
   const f = await fixture(); f.fake.on('get_pie_session_state', success(stopped));
   await assert.rejects(run(f, { timeoutMs: 40 }), error => error.code === 'PIE_DEADLINE_EXCEEDED' && error.cleanup.stopped);
-  assert.equal(f.fake.callsFor('stop_pie').length, 0);
-  assert.equal(f.callbacks.reconcile.length, 1); assert.equal(f.adapter.state, 'closed');
+  assert.equal(f.fake.callsFor('stop_pie_owned').length, 1);
+  assert.equal(f.callbacks.reconcile.length, 0); assert.equal(f.adapter.state, 'open');
 });
 await check('ambiguous start invokes bounded reconciliation without sending stop', async () => {
-  const gate = deferred(); const f = await fixture(); f.fake.on('start_pie', () => gate.promise);
+  const gate = deferred(); const f = await fixture(); f.fake.on('start_pie_owned', () => gate.promise);
   await assert.rejects(run(f, { timeoutMs: 40 }), error => error.code === 'PIE_DEADLINE_EXCEEDED' && error.cleanup.stopped);
-  assert.equal(f.fake.callsFor('stop_pie').length, 0); assert.equal(f.callbacks.reconcile.length, 1);
+  assert.equal(f.fake.callsFor('stop_pie_owned').length, 0); assert.equal(f.callbacks.reconcile.length, 1);
   assert.equal(f.adapter.state, 'closed'); gate.resolve(success({ requested: true })); await nextTurn();
   assert.equal(f.adapter.state, 'closed');
 });
 await check('ambiguous stop never retries stop and reconciles once', async () => {
-  const gate = deferred(); const f = await fixture(); f.fake.on('stop_pie', () => gate.promise);
+  const gate = deferred(); const f = await fixture(); f.fake.on('stop_pie_owned', () => gate.promise);
   await assert.rejects(run(f, { timeoutMs: 40 }), error => error.code === 'PIE_DEADLINE_EXCEEDED' && error.cleanup.stopped);
-  assert.equal(f.fake.callsFor('stop_pie').length, 1); assert.equal(f.callbacks.reconcile.length, 1);
+  assert.equal(f.fake.callsFor('stop_pie_owned').length, 1); assert.equal(f.callbacks.reconcile.length, 1);
   gate.resolve(success({ was_running: true, requested_stop: true })); await nextTurn();
 });
 await check('failed cleanup retains original error and reports reconciliation failure', async () => {
@@ -126,7 +170,7 @@ await check('failed cleanup retains original error and reports reconciliation fa
   f.fake.on('get_pie_actor_state', (...args) => {
     const value = original(...args); return value.status === 'success' ? success({}) : value;
   });
-  f.fake.on('stop_pie', () => { throw Object.assign(new Error('socket lost'), { code: 'SOCKET_ERROR' }); });
+  f.fake.on('stop_pie_owned', () => { throw Object.assign(new Error('socket lost'), { code: 'SOCKET_ERROR' }); });
   await assert.rejects(run(f), error => error.code === 'PIE_ORACLE_MISMATCH' && error.cleanup.stopped === false && error.cleanup.reconciliationCode === 'OWNER_LOST');
   assert.equal(f.adapter.state, 'locked');
 });
@@ -138,7 +182,7 @@ await check('deadline parameters are validated before any host call', async () =
 await check('timed-out reconciliation runs once and leaves an actionable locked adapter', async () => {
   const pendingStart = deferred(); const pendingReconcile = deferred();
   const f = await fixture({ reconcile: () => pendingReconcile.promise });
-  f.fake.on('start_pie', () => pendingStart.promise);
+  f.fake.on('start_pie_owned', () => pendingStart.promise);
   await assert.rejects(run(f, { timeoutMs: 30, cleanupTimeoutMs: 30 }), error => error.code === 'PIE_DEADLINE_EXCEEDED' && error.cleanup.stopped === false);
   assert.equal(f.callbacks.reconcile.length, 1); assert.equal(f.adapter.state, 'locked');
   pendingStart.resolve(success({ requested: true, mode: 'viewport' }));

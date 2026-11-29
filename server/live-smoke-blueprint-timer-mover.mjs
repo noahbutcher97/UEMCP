@@ -16,20 +16,17 @@ import { executeMenhanceTool } from './menhance-tcp-tools.mjs';
 import { executeM5EditorUtilityTool } from './m5-editor-utility-tools.mjs';
 import {
   createLiveSmokeCall,
-  isNonMutatingNameConflict,
+  createSmokeOwnership,
   isTransientPIEActorLookupError,
   pieSelectorFromSessionState,
   prepareLiveSmoke,
-  runCleanup,
   sleep,
-  stopPIEAndWaitForStopped,
   unwrapLiveSmokeResponse,
 } from './live-smoke-harness.mjs';
 
-const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 17);
-const ownerToken = randomUUID().replace(/-/g, '').slice(0, 8);
-const bpName = `BP_UEMCP_TimerMover_${stamp}_${ownerToken}`;
-const actorName = `UEMCP_TimerMover_${stamp}_${ownerToken}`;
+const owner = randomUUID().replaceAll('-', '');
+const bpName = `BP_UEMCP_TimerMover_${owner}`;
+const actorName = `UEMCP_TimerMover_${owner}`;
 const bpPath = `/Game/UEMCP/${bpName}`;
 const callbackFunction = 'MoveStep';
 
@@ -335,30 +332,20 @@ async function authorMovementGraph(timerResult) {
   await connect(targetLocation, firstNonExecOut(targetLocation), setLocationReverse, findPin(setLocationReverse, 'input', ['NewLocation']));
 }
 
-let assetCreated = false;
-let actorCreated = false;
-let pieStarted = false;
-let assetCleanupCandidate = false;
-let actorCleanupCandidate = false;
-let pieCleanupCandidate = false;
+const ownership = createSmokeOwnership({
+  getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
+  getOwnership: (session_id) => executeMenhanceTool('get_pie_ownership', { session_id }, cm),
+  stop: (session_id, expected_ownership_epoch) => executeMenhanceTool('stop_pie', { session_id, expected_ownership_epoch }, cm),
+});
 
 try {
-  await executeMenhanceTool('stop_pie', {}, cm).catch(() => null);
+  await ownership.requireIdlePIE();
 
-  assetCleanupCandidate = true;
-  try {
-    await call('create_blueprint', () => executeBlueprintsWriteTool('create_blueprint', {
-      name: bpName,
-      parent_class: 'Actor',
-      path: '/Game/UEMCP',
-    }, cm));
-  } catch (err) {
-    if (isNonMutatingNameConflict(err)) {
-      assetCleanupCandidate = false;
-    }
-    throw err;
-  }
-  assetCreated = true;
+  await ownership.create('delete_asset_safe', bpPath, () => call('create_blueprint', () => executeBlueprintsWriteTool('create_blueprint', {
+    name: bpName,
+    parent_class: 'Actor',
+    path: '/Game/UEMCP',
+  }, cm)), () => executeM5EditorUtilityTool('delete_asset_safe', { asset_path: bpPath, force: true, permanent: true }, cm));
 
   await call('add_component:VisualMesh', () => executeBlueprintsWriteTool('add_component', {
     blueprint_name: bpPath,
@@ -414,26 +401,15 @@ try {
     throw new Error(`compile_and_save_blueprint did not compile/save cleanly: ${JSON.stringify(compiled)}`);
   }
 
-  actorCleanupCandidate = true;
-  try {
-    await call('spawn_blueprint_actor', () => executeActorsTool('spawn_blueprint_actor', {
-      blueprint_name: bpPath,
-      name: actorName,
-      location: [0, 0, 120],
-      rotation: [0, 0, 0],
-      scale: [1, 1, 1],
-    }, cm));
-  } catch (err) {
-    if (isNonMutatingNameConflict(err)) {
-      actorCleanupCandidate = false;
-    }
-    throw err;
-  }
-  actorCreated = true;
+  await ownership.create('delete_actor', actorName, () => call('spawn_blueprint_actor', () => executeActorsTool('spawn_blueprint_actor', {
+    blueprint_name: bpPath,
+    name: actorName,
+    location: [0, 0, 120],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  }, cm)), () => executeActorsTool('delete_actor', { name: actorName }, cm));
 
-  pieCleanupCandidate = true;
-  await call('start_pie', () => executeMenhanceTool('start_pie', { mode: 'viewport' }, cm));
-  pieStarted = true;
+  await ownership.startPIE((session_id, expected_ownership_epoch) => call('start_pie', () => executeMenhanceTool('start_pie', { mode: 'viewport', session_id, expected_ownership_epoch }, cm)));
 
   let session = null;
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -447,6 +423,7 @@ try {
   if (!session?.pie_running || !Array.isArray(session.contexts) || session.contexts.length === 0) {
     throw new Error(`PIE did not report an active runtime world: ${JSON.stringify(session)}`);
   }
+  await ownership.requireOwnedPIE();
   const pieSelector = pieSelectorFromSessionState(session);
 
   await waitForActorReadiness(pieSelector);
@@ -481,26 +458,7 @@ try {
     throw new Error(`Expected minimal Y/Z movement, got locations ${JSON.stringify(locations)}`);
   }
   console.log(`PASS bounded_oscillation_assertion: ${JSON.stringify({ x_positions: xPositions, x_steps: xSteps, max_abs_x: maxAbsX })}`);
+  await ownership.requireOwnedPIE();
 } finally {
-  const cleanupErrors = [];
-  if (pieCleanupCandidate || pieStarted) {
-    await runCleanup('stop_pie_and_wait', () => stopPIEAndWaitForStopped({
-      stop: () => executeMenhanceTool('stop_pie', {}, cm),
-      getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
-      delaysMs: [500, 1500, 3000, 5000, 10000],
-    }), cleanupErrors);
-  }
-  if (actorCleanupCandidate || actorCreated) {
-    await runCleanup('delete_actor', () => executeActorsTool('delete_actor', { name: actorName }, cm), cleanupErrors, { tolerateNotFound: true });
-  }
-  if (assetCleanupCandidate || assetCreated) {
-    await runCleanup('delete_asset_safe', () => executeM5EditorUtilityTool('delete_asset_safe', {
-      asset_path: bpPath,
-      force: true,
-      permanent: true,
-    }, cm), cleanupErrors, { tolerateNotFound: true });
-  }
-  if (cleanupErrors.length > 0) {
-    throw new AggregateError(cleanupErrors, 'One or more live-smoke cleanup steps failed');
-  }
+  await ownership.cleanup();
 }

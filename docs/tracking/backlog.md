@@ -61,7 +61,7 @@ projects. Historical rationale is retained in the [September notes preserved at 
 | OPS-3 | Published to `origin/main` on 2026-11-27 at `35ab176` | Both UE 5.6 installs and the UE 5.9 preview install passed deployment verification. The owner excluded the UE 5.7 target from this release. |
 | OPS-1 | Verified on one UE 5.9 Preview 2 consumer project, 2026-11-27 | UEMCP 1.0.24 from `bea82ed` loaded on Win64 CL 60738873. Codex CLI 0.172.0 attached to the expected editor. The saved Control Rig Blueprint and Unreal agreed on all four models, 27 nodes and 31 links. A fresh client retrieved a completed 180-step Chaos joint measurement by ID with the matching input package digest. DR-2b records the separate owned runtime asset qualification below. [Owned-host results](../plans/workload-and-inspection-qualification.md) |
 
-The November 27 release and consumer check are complete. The next independent investigation is the UE 5.3.2 fixture crash above.
+The November 27 release and consumer check are complete. Fixture ownership Units 21 through 24 have independent sign-off. The final four-engine matrix passed 425 case executions in 28 editors, including the packaged UE 5.3.2 plugin. DR-2a, EN-33 and DR-3 follow in order. Attribution of the historical UE 5.3.2 crash remains open under the recurrence item above. [Qualification results](../plans/fixture-lifetime-results.md) · [Unit plan](../plans/fixture-lifetime-and-coverage.md)
 
 PR #62's graph edits/connections have verified Undo/Redo and save/restart
 persistence. Function asset allocation is explicitly not undoable, propagation

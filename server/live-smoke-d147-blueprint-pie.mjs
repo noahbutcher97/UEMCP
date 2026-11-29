@@ -9,24 +9,24 @@
 //   $env:UEMCP_LIVE_SMOKE='1'
 //   ..\smoke-live.bat --project "D:\Path\To\Project\Project.uproject"
 
+import { randomUUID } from 'node:crypto';
 import { executeBlueprintsWriteTool } from './blueprints-write-tcp-tools.mjs';
 import { executeActorsTool } from './actors-tcp-tools.mjs';
 import { executeMenhanceTool } from './menhance-tcp-tools.mjs';
 import { executeM5EditorUtilityTool } from './m5-editor-utility-tools.mjs';
 import {
-  cleanupWithBackoff as sharedCleanupWithBackoff,
   createLiveSmokeCall,
+  createSmokeOwnership,
   isTransientPIEActorLookupError,
   pieSelectorFromSessionState,
   prepareLiveSmoke,
   sleep,
-  stopPIEAndWaitForStopped,
   unwrapLiveSmokeResponse,
 } from './live-smoke-harness.mjs';
 
-const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
-const bpName = `BP_UEMCP_LiveSmoke_${stamp}`;
-const actorName = `UEMCP_LiveSmoke_${stamp}`;
+const owner = randomUUID().replaceAll('-', '');
+const bpName = `BP_UEMCP_LiveSmoke_${owner}`;
+const actorName = `UEMCP_LiveSmoke_${owner}`;
 const bpPath = `/Game/UEMCP/${bpName}`;
 
 const smoke = await prepareLiveSmoke({ name: 'live-smoke-d147-blueprint-pie' });
@@ -102,10 +102,6 @@ function summary(label, result) {
 
 const call = createLiveSmokeCall({ summarize: summary });
 
-async function cleanupWithBackoff(label, fn) {
-  return sharedCleanupWithBackoff(label, fn, { delaysMs: [1000, 3000, 10000, 30000] });
-}
-
 async function readPIEActorStateWithBackoff(params) {
   let lastError = null;
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -122,19 +118,20 @@ async function readPIEActorStateWithBackoff(params) {
   throw lastError || new Error('get_pie_actor_state did not produce a response');
 }
 
-let assetCreated = false;
-let actorCreated = false;
-let pieStarted = false;
+const ownership = createSmokeOwnership({
+  getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
+  getOwnership: (session_id) => executeMenhanceTool('get_pie_ownership', { session_id }, cm),
+  stop: (session_id, expected_ownership_epoch) => executeMenhanceTool('stop_pie', { session_id, expected_ownership_epoch }, cm),
+});
 
 try {
-  await executeMenhanceTool('stop_pie', {}, cm).catch(() => null);
+  await ownership.requireIdlePIE();
 
-  await call('create_blueprint', () => executeBlueprintsWriteTool('create_blueprint', {
+  await ownership.create('delete_asset_safe', bpPath, () => call('create_blueprint', () => executeBlueprintsWriteTool('create_blueprint', {
     name: bpName,
     parent_class: 'Actor',
     path: '/Game/UEMCP',
-  }, cm));
-  assetCreated = true;
+  }, cm)), () => executeM5EditorUtilityTool('delete_asset_safe', { asset_path: bpPath, force: true, permanent: true }, cm));
 
   await call('add_variable', () => executeBlueprintsWriteTool('add_variable', {
     blueprint_name: bpPath,
@@ -163,17 +160,15 @@ try {
     asset_path: bpPath,
   }, cm));
 
-  await call('spawn_blueprint_actor', () => executeActorsTool('spawn_blueprint_actor', {
+  await ownership.create('delete_actor', actorName, () => call('spawn_blueprint_actor', () => executeActorsTool('spawn_blueprint_actor', {
     blueprint_name: bpPath,
     name: actorName,
     location: [0, 0, 120],
     rotation: [0, 0, 0],
     scale: [1, 1, 1],
-  }, cm));
-  actorCreated = true;
+  }, cm)), () => executeActorsTool('delete_actor', { name: actorName }, cm));
 
-  await call('start_pie', () => executeMenhanceTool('start_pie', { mode: 'viewport' }, cm));
-  pieStarted = true;
+  await ownership.startPIE((session_id, expected_ownership_epoch) => call('start_pie', () => executeMenhanceTool('start_pie', { mode: 'viewport', session_id, expected_ownership_epoch }, cm)));
 
   let session = null;
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -187,6 +182,7 @@ try {
   if (!session.pie_running || !Array.isArray(session.contexts) || session.contexts.length === 0) {
     throw new Error(`PIE did not report an active runtime world: ${JSON.stringify(session)}`);
   }
+  await ownership.requireOwnedPIE();
   const pieSelector = pieSelectorFromSessionState(session);
 
   await call('get_pie_actor_state', () => readPIEActorStateWithBackoff({
@@ -205,22 +201,7 @@ try {
     interval_ms: 125,
     max_samples: 3,
   }, cm));
+  await ownership.requireOwnedPIE();
 } finally {
-  if (pieStarted) {
-    await cleanupWithBackoff('stop_pie_and_wait', () => stopPIEAndWaitForStopped({
-      stop: () => executeMenhanceTool('stop_pie', {}, cm),
-      getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
-      delaysMs: [500, 1500, 3000, 5000, 10000],
-    }));
-  }
-  if (actorCreated) {
-    await cleanupWithBackoff('delete_actor', () => executeActorsTool('delete_actor', { name: actorName }, cm));
-  }
-  if (assetCreated) {
-    await cleanupWithBackoff('delete_asset_safe', () => executeM5EditorUtilityTool('delete_asset_safe', {
-      asset_path: bpPath,
-      force: true,
-      permanent: true,
-    }, cm));
-  }
+  await ownership.cleanup();
 }

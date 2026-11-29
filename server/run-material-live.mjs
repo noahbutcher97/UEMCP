@@ -28,9 +28,14 @@ export function requireMaterialLiveAllowlist(engineRoot) {
 }
 
 export function materialLiveEditorArgs({ project, runtime, port, tcpPort, log }) {
-  return [project, '-UEMCPMaterialLive', `-UEMCPTcpPort=${tcpPort}`, '-RCWebControlEnable', '-RenderOffscreen', '-nosound', '-unattended', '-nosplash', '-NoLiveCoding',
+  const section = '[/Script/RemoteControlCommon.RemoteControlSettings]:';
+  const rcSettings = [
+    ...(port === undefined ? [] : [`RemoteControlHttpServerPort=${port}`]),
+    'bAutoStartWebSocketServer=False', 'RemoteControlWebsocketServerBindAddress=127.0.0.1', 'bAllowAnyRemoteFunctionCall=False',
+  ];
+  return [project, '-UEMCPMaterialLive', ...(tcpPort === undefined ? [] : [`-UEMCPTcpPort=${tcpPort}`]), '-RCWebControlEnable', '-RenderOffscreen', '-nosound', '-unattended', '-nosplash', '-NoLiveCoding',
     ...runtime.args, '-ini:Engine:[HTTPServer.Listeners]:DefaultBindAddress=127.0.0.1',
-    `-ini:RemoteControl:[/Script/RemoteControlCommon.RemoteControlSettings]:RemoteControlHttpServerPort=${port},bAutoStartWebSocketServer=False,bAllowAnyRemoteFunctionCall=False`,
+    '-ini:RemoteControl:' + rcSettings.map(setting => section + setting).join(','),
     `-abslog=${log}`];
 }
 export function readMcpJson(response) {

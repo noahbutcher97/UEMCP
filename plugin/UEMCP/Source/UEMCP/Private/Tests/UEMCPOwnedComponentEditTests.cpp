@@ -17,71 +17,57 @@
 #include "GameFramework/Actor.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/Guid.h"
+#include "Misc/ScopeExit.h"
 #include "ScopedTransaction.h"
+#include "UObject/ObjectKey.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 #include "MCPCommandRegistry.h"
+#include "UEMCPFixtureLifetime.h"
 
 namespace UEMCP::OwnedComponentEdit::Tests
 {
-	// Never Reset the user's transactor (including its redo stack). Strong refs
-	// keep both buffers alive, even if handler/editor callbacks collect garbage.
-	class FScopedHistory
-	{
-		TStrongObjectPtr<UTransactor> Previous;
-		TStrongObjectPtr<UTransBuffer> Owned;
-	public:
-		FScopedHistory() : Previous(GEditor->Trans.Get()),
-			Owned(NewObject<UTransBuffer>(GetTransientPackage()))
-		{
-			Owned->Initialize(8 * 1024 * 1024);
-			GEditor->Trans = Owned.Get();
-		}
-		~FScopedHistory()
-		{
-			Owned->Reset(FText::FromString(TEXT("Owned component test cleanup")));
-			GEditor->Trans = Previous.Get();
-		}
-		UTransBuffer* Get() const { return Owned.Get(); }
-	};
-
 	struct FFixture
 	{
+		UEMCP::Tests::FScopedFixtureHistory History;
 		TStrongObjectPtr<UPackage> Package;
 		TStrongObjectPtr<UBlueprint> Blueprint;
 		FString Path;
-		UTransBuffer& History;
-		explicit FFixture(UTransBuffer& InHistory) : History(InHistory)
+		bool bAnnounced = false;
+		FFixture()
 		{
 			const FString Leaf = TEXT("BP_OwnedEdit_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
 			Path = TEXT("/Game/__UEMCPTests/") + Leaf;
 			Package.Reset(CreatePackage(*Path));
+			if (!Package.IsValid()) return;
 			Blueprint.Reset(FKismetEditorUtilities::CreateBlueprint(AActor::StaticClass(), Package.Get(),
 				FName(*Leaf), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass()));
-			if (Blueprint.IsValid() && Blueprint->SimpleConstructionScript)
-			{
-				USCS_Node* Node = Blueprint->SimpleConstructionScript->CreateNode(USceneComponent::StaticClass(), TEXT("OwnedScene"));
-				Blueprint->SimpleConstructionScript->AddNode(Node);
-				FAssetRegistryModule::AssetCreated(Blueprint.Get());
-			}
+		}
+		USceneComponent* CreateScene()
+		{
+			if (!Blueprint.IsValid() || !Blueprint->SimpleConstructionScript) return nullptr;
+			USCS_Node* Node = Blueprint->SimpleConstructionScript->CreateNode(USceneComponent::StaticClass(), TEXT("OwnedScene"));
+			if (!Node) return nullptr;
+			Blueprint->SimpleConstructionScript->AddNode(Node);
+			FAssetRegistryModule::AssetCreated(Blueprint.Get());
+			bAnnounced = true;
+			return Scene();
 		}
 		~FFixture()
 		{
-			// Drop only our references before releasing fixture objects. Registry
-			// callbacks still run with the isolated transactor installed.
-			History.Reset(FText::FromString(TEXT("Owned fixture cleanup")));
+			History.ReleaseTransactions();
 			if (Blueprint.IsValid())
 			{
-				FAssetRegistryModule::AssetDeleted(Blueprint.Get());
+				if (bAnnounced) FAssetRegistryModule::AssetDeleted(Blueprint.Get());
 				Blueprint->ClearFlags(RF_Public | RF_Standalone);
-				Blueprint->MarkAsGarbage();
 			}
 			if (Package.IsValid())
 			{
-				Package->SetDirtyFlag(false);
-				Package->ClearFlags(RF_Public | RF_Standalone);
-				Package->MarkAsGarbage();
+				UEMCP::Tests::ReleaseFixturePackageFlags(*Package.Get());
+				Blueprint.Reset();
+				Package.Reset();
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 			}
 		}
 		// Re-resolve after edits and undo; never assert a stale template pointer.
@@ -157,9 +143,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedEditValues, "UEMCP.OwnedComponentEdit.Liv
 bool FOwnedEditValues::RunTest(const FString& Parameters)
 {
 	if (!Ready(*this)) return false;
-	FScopedHistory History; // Include construction and registry teardown callbacks.
-	FFixture Fixture(*History.Get());
-	if (!TestNotNull(TEXT("Owned scene fixture"), Fixture.Scene())) return false;
+	FFixture Fixture;
+	if (!TestNotNull(TEXT("Owned scene fixture"), Fixture.CreateScene())) return false;
 	Dispatch(*this, Fixture.Params(TEXT("RelativeLocation"), Vector(12, -23, 34)));
 	Location(*this, Fixture, FVector(12, -23, 34));
 	Dispatch(*this, Fixture.Params(TEXT("RelativeScale3D"), MakeShared<FJsonValueNumber>(2.5)));
@@ -189,7 +174,7 @@ bool FOwnedEditValues::RunTest(const FString& Parameters)
 			TestFalse(TEXT("Rejected edit preserves visibility"), Scene->IsVisible());
 		}
 	}
-	TestEqual(TEXT("Commands do not create owned transactions"), History.Get()->GetQueueLength(), 0);
+	TestEqual(TEXT("Commands do not create owned transactions"), Fixture.History->GetQueueLength(), 0);
 	return true;
 }
 
@@ -198,19 +183,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedEditUndo, "UEMCP.OwnedComponentEdit.Exter
 bool FOwnedEditUndo::RunTest(const FString& Parameters)
 {
 	if (!Ready(*this)) return false;
-	FScopedHistory History;
-	FFixture Fixture(*History.Get());
-	if (!TestNotNull(TEXT("Owned scene fixture"), Fixture.Scene())) return false;
+	FFixture Fixture;
+	if (!TestNotNull(TEXT("Owned scene fixture"), Fixture.CreateScene())) return false;
 	const FVector Before = Fixture.Scene()->GetRelativeLocation();
 	{
 		FScopedTransaction External(FText::FromString(TEXT("Owned external component edit")));
 		Dispatch(*this, Fixture.Params(TEXT("RelativeLocation"), Vector(11, 22, 33)));
 	}
 	Location(*this, Fixture, FVector(11, 22, 33));
-	TestEqual(TEXT("One external undo record"), History.Get()->GetQueueLength(), 1);
-	TestTrue(TEXT("External transaction undo succeeds"), History.Get()->Undo());
+	TestEqual(TEXT("One external undo record"), Fixture.History->GetQueueLength(), 1);
+	TestTrue(TEXT("External transaction undo succeeds"), Fixture.History->Undo());
 	Location(*this, Fixture, Before);
-	TestTrue(TEXT("External transaction redo succeeds"), History.Get()->Redo());
+	TestTrue(TEXT("External transaction redo succeeds"), Fixture.History->Redo());
 	Location(*this, Fixture, FVector(11, 22, 33));
 	return true;
 }
@@ -220,9 +204,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedEditRejectedUndo, "UEMCP.OwnedComponentEd
 bool FOwnedEditRejectedUndo::RunTest(const FString& Parameters)
 {
 	if (!Ready(*this)) return false;
-	FScopedHistory History;
-	FFixture Fixture(*History.Get());
-	if (!TestNotNull(TEXT("Owned scene fixture"), Fixture.Scene())) return false;
+	FFixture Fixture;
+	if (!TestNotNull(TEXT("Owned scene fixture"), Fixture.CreateScene())) return false;
 	const FVector Before = Fixture.Scene()->GetRelativeLocation();
 	{
 		FScopedTransaction Prior(FText::FromString(TEXT("Owned prior valid edit")));
@@ -232,11 +215,125 @@ bool FOwnedEditRejectedUndo::RunTest(const FString& Parameters)
 	// replace the valid record. Rejections inside transactions are unqualified.
 	Dispatch(*this, Fixture.Params(TEXT("RelativeLocation"), MakeShared<FJsonValueString>(TEXT("invalid vector"))), TEXT("PROPERTY_SET_FAILED"));
 	Location(*this, Fixture, FVector(44, 55, 66));
-	TestEqual(TEXT("Rejected edit adds no undo record"), History.Get()->GetQueueLength(), 1);
-	TestTrue(TEXT("Prior valid edit remains undoable"), History.Get()->Undo());
+	TestEqual(TEXT("Rejected edit adds no undo record"), Fixture.History->GetQueueLength(), 1);
+	TestTrue(TEXT("Prior valid edit remains undoable"), Fixture.History->Undo());
 	Location(*this, Fixture, Before);
-	TestTrue(TEXT("Prior valid edit remains redoable"), History.Get()->Redo());
+	TestTrue(TEXT("Prior valid edit remains redoable"), Fixture.History->Redo());
 	Location(*this, Fixture, FVector(44, 55, 66));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedEditFixtureExternalOwner, "UEMCP.OwnedComponentEdit.FixtureExternalOwner",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOwnedEditFixtureExternalOwner::RunTest(const FString&)
+{
+	if (!Ready(*this)) return false;
+	TStrongObjectPtr<UBlueprint> Owner;
+	TWeakObjectPtr<UBlueprint> Blueprint;
+	TStrongObjectPtr<UTransBuffer> ObservedHistory;
+	{
+		FFixture Fixture;
+		if (!TestNotNull(TEXT("Created a component template"), Fixture.CreateScene())) return false;
+		Owner.Reset(Fixture.Blueprint.Get());
+		Blueprint = Owner.Get();
+		ObservedHistory.Reset(Fixture.History.Get());
+		{
+			FScopedTransaction Transaction(FText::FromString(TEXT("External owner edits component")));
+			Dispatch(*this, Fixture.Params(TEXT("RelativeLocation"), Vector(12, 23, 34)));
+		}
+		Location(*this, Fixture, FVector(12, 23, 34));
+		TestEqual(TEXT("Component edit recorded in fixture history"), ObservedHistory->GetQueueLength(), 1);
+	}
+	TestEqual(TEXT("Component teardown releases fixture transactions"), ObservedHistory->GetQueueLength(), 0);
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestTrue(TEXT("External owner keeps edited Blueprint alive after teardown and GC"), Blueprint.IsValid());
+	Owner.Reset();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Final owner release permits collection of edited Blueprint"), Blueprint.IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedEditFixtureInterrupted, "UEMCP.OwnedComponentEdit.FixtureInterruptedEdit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOwnedEditFixtureInterrupted::RunTest(const FString&)
+{
+	if (!Ready(*this)) return false;
+	FFixture Parent;
+	if (!TestNotNull(TEXT("Created parent component"), Parent.CreateScene())) return false;
+	const FVector Before = Parent.Scene()->GetRelativeLocation();
+	{
+		FScopedTransaction Transaction(FText::FromString(TEXT("Independent parent component edit")));
+		Dispatch(*this, Parent.Params(TEXT("RelativeLocation"), Vector(39, 28, 17)));
+	}
+	if (!TestTrue(TEXT("Parent edit seeds a Redo"), Parent.History->Undo())) return false;
+	Location(*this, Parent, Before);
+	TWeakObjectPtr<UBlueprint> Child;
+	auto TryChildEdit = [&]()
+	{
+		FFixture Fixture;
+		Child = Fixture.Blueprint.Get();
+		if (!TestNotNull(TEXT("Created child component"), Fixture.CreateScene())) return;
+		auto Request = Fixture.Params(TEXT("RelativeLocation"), Vector(17, 18, 19));
+		Request->SetStringField(TEXT("component_name"), TEXT("MissingOwnedComponent"));
+		Dispatch(*this, Request, TEXT("COMPONENT_NOT_FOUND"));
+	};
+	TryChildEdit();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Collection retires interrupted child fixture"), Child.IsValid());
+	TestTrue(TEXT("Child teardown restores parent transaction buffer"), GEditor->Trans.Get() == Parent.History.Get());
+	if (!TestTrue(TEXT("Parent Redo still executes"), Parent.History->Redo())) return false;
+	Location(*this, Parent, FVector(39, 28, 17));
+	if (!TestTrue(TEXT("Parent Undo still executes"), Parent.History->Undo())) return false;
+	Location(*this, Parent, Before);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedEditFixturePartialSetup, "UEMCP.OwnedComponentEdit.FixturePartialSetup",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOwnedEditFixturePartialSetup::RunTest(const FString&)
+{
+	if (!Ready(*this)) return false;
+	IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
+	TWeakObjectPtr<UBlueprint> Observed;
+	TMap<FObjectKey, int32> Announced, Withdrawn;
+	const FDelegateHandle Created = Registry.OnInMemoryAssetCreated().AddLambda([&](UObject* Asset)
+	{
+		++Announced.FindOrAdd(FObjectKey(Asset));
+	});
+	const FDelegateHandle Deleted = Registry.OnInMemoryAssetDeleted().AddLambda([&](UObject* Asset)
+	{
+		++Withdrawn.FindOrAdd(FObjectKey(Asset));
+	});
+	ON_SCOPE_EXIT
+	{
+		Registry.OnInMemoryAssetCreated().Remove(Created);
+		Registry.OnInMemoryAssetDeleted().Remove(Deleted);
+	};
+	TStrongObjectPtr<UPackage> Owner;
+	TWeakObjectPtr<UPackage> Package;
+	FObjectKey ObservedKey;
+	{
+		FFixture Partial;
+		if (!TestNotNull(TEXT("Created unpublished Blueprint"), Partial.Blueprint.Get())) return false;
+		Observed = Partial.Blueprint.Get();
+		ObservedKey = FObjectKey(Partial.Blueprint.Get());
+		Owner.Reset(Partial.Package.Get());
+		Package = Owner.Get();
+	}
+	TestEqual(TEXT("Interrupted setup never announced an asset"), Announced.FindRef(ObservedKey), 0);
+	TestEqual(TEXT("Interrupted setup never withdrew an unpublished asset"), Withdrawn.FindRef(ObservedKey), 0);
+	TestTrue(TEXT("External owner retains package from partial setup"), Package.IsValid());
+	Owner.Reset();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Released partial package is collectible"), Package.IsValid());
+	TestFalse(TEXT("Released unpublished Blueprint is collectible"), Observed.IsValid());
+	{
+		FFixture Complete;
+		ObservedKey = FObjectKey(Complete.Blueprint.Get());
+		if (!TestNotNull(TEXT("Created and registered complete component fixture"), Complete.CreateScene())) return false;
+	}
+	TestEqual(TEXT("Completed setup announced its asset once"), Announced.FindRef(ObservedKey), 1);
+	TestEqual(TEXT("Completed teardown withdrew its asset once"), Withdrawn.FindRef(ObservedKey), 1);
 	return true;
 }
 #endif

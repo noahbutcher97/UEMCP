@@ -10,7 +10,11 @@ const t = new TestRunner('Material live runner contract');
 const args = materialLiveEditorArgs({ project: 'D:/Owned/UEMCPFixture.uproject', runtime: { args: ['-UserDir=D:/Owned/User'] }, port: 43210, tcpPort: 43211, log: 'D:/Owned/live.log' });
 t.assert(args.includes('-UEMCPTcpPort=43211') && args.includes('-UEMCPMaterialLive'), 'owned editor uses a dedicated TCP listener for the ownership handshake');
 t.assert(args.some(arg => arg.includes('DefaultBindAddress=127.0.0.1')), 'owned HTTP listener binds loopback');
-t.assert(args.some(arg => arg.includes('RemoteControlHttpServerPort=43210') && arg.includes('bAllowAnyRemoteFunctionCall=False')), 'dedicated RC port keeps unrestricted execution disabled');
+const section = '[/Script/RemoteControlCommon.RemoteControlSettings]:';
+const rc = args.find(arg => arg.startsWith('-ini:RemoteControl:'))?.slice('-ini:RemoteControl:'.length).split(',');
+t.assert(['RemoteControlHttpServerPort=43210', 'bAutoStartWebSocketServer=False', 'RemoteControlWebsocketServerBindAddress=127.0.0.1',
+  'bAllowAnyRemoteFunctionCall=False'].every(setting => rc?.includes(section + setting)),
+  'every RC override names its section, including the loopback bind and disabled WebSocket listener');
 t.assert(args.includes('-RenderOffscreen') && !args.includes('-nullrhi'), 'HTTP editor renders offscreen because NullRHI disables Remote Control');
 t.assert(args.includes('-UserDir=D:/Owned/User'), 'owned runtime paths reach editor launch');
 for (const [label, response] of [ ['MCP error', { isError: true, content: [{ type: 'text', text: 'write rejected' }] }], ['malformed JSON', { content: [{ type: 'text', text: '{' }] }], ['missing result', {}] ]) {

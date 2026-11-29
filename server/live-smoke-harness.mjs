@@ -4,11 +4,13 @@
 // means a clean skip, an opted-in run requires an explicit project source, and
 // a down editor is reported as a skip rather than as a feature failure.
 
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import yaml from 'js-yaml';
 import { ConnectionManager } from './connection-manager.mjs';
+import { isPieSessionId, isRejectedOwnedPieStart, readPieOwnership } from './pie-ownership.mjs';
 import { createProjectIdentity, canonicalizePath } from './project-identity.mjs';
 import { initActorsTools } from './actors-tcp-tools.mjs';
 import { initBlueprintsWriteTools } from './blueprints-write-tcp-tools.mjs';
@@ -207,6 +209,84 @@ export function createLiveSmokeCall({
   };
 }
 
+// These smoke fixtures have single-use UUID asset/actor names. Arm their
+// retirement before sending a request: an editor mutation can outlive its reply.
+export function createSmokeOwnership({ getState, getOwnership, stop, cleanupOptions = {} }) {
+  const sessionId = randomUUID();
+  const retirements = [];
+  let startAttempted = false;
+  let ownershipEpoch;
+  async function status() {
+    const result = readPieOwnership(unwrapLiveSmokeResponse('get_pie_ownership', await getOwnership(sessionId)), sessionId, ownershipEpoch);
+    ownershipEpoch ??= result.ownership_epoch;
+    return result;
+  }
+
+  async function requireIdlePIE() {
+    const ownership = await status();
+    const state = unwrapLiveSmokeResponse('get_pie_session_state', await getState());
+    if (ownership.editor_busy || ownership.owned || state.pie_running !== false || state.active_context_count !== 0
+      || !Array.isArray(state.contexts) || state.contexts.length !== 0) {
+      throw Object.assign(new Error('Live smoke requires idle PIE. Finish the existing play session before running it.'), { code: 'PIE_EDITOR_BUSY' });
+    }
+  }
+  return {
+    requireIdlePIE,
+    async requireOwnedPIE() {
+      const ownership = await status();
+      if (ownership.state !== 'active') throw new Error(`PIE session ${sessionId} is ${ownership.state}.`);
+    },
+    async create(label, resource, operation, retire) {
+      await requireIdlePIE();
+      const entry = { label, resource, retire };
+      retirements.push(entry);
+      try {
+        return await operation();
+      } catch (error) {
+        if (['BLUEPRINT_EXISTS', 'ACTOR_EXISTS', 'ACTOR_NAME_EXISTS'].includes(error.code ?? error.wireError?.code)) {
+          retirements.splice(retirements.indexOf(entry), 1);
+        }
+        throw error;
+      }
+    },
+    async startPIE(operation) {
+      await requireIdlePIE();
+      startAttempted = true;
+      try {
+        const result = readPieOwnership(await operation(sessionId, ownershipEpoch), sessionId, ownershipEpoch);
+        if (!result.owned || result.requested !== true) throw new Error('Missing owned PIE start acknowledgment');
+        return result;
+      } catch (error) {
+        if (isRejectedOwnedPieStart(error)) startAttempted = false;
+        throw error;
+      }
+    },
+    async cleanup() {
+      try {
+        if (startAttempted) {
+          await stopPIEAndWaitForStopped({ ...cleanupOptions, sessionId, ownershipEpoch, stop, getOwnership, getState });
+          startAttempted = false;
+        }
+        while (retirements.length) {
+          const { label, retire } = retirements.at(-1);
+          await cleanupWithBackoff(label, async () => {
+            await requireIdlePIE();
+            try { return await retire(); }
+            catch (error) {
+              if (['ACTOR_NOT_FOUND', 'ASSET_NOT_FOUND'].includes(error.code ?? error.wireError?.code)) return { already_absent: true };
+              throw error;
+            }
+          }, cleanupOptions);
+          retirements.pop();
+        }
+      } catch (error) {
+        const pending = retirements.map(({ resource }) => resource).reverse().join(', ');
+        throw new Error(`Cleanup of PIE session ${sessionId}: ${error.message}${pending ? '. Pending smoke fixtures: ' + pending : ''}`, { cause: error });
+      }
+    },
+  };
+}
+
 export async function cleanupWithBackoff(label, fn, {
   delaysMs = DEFAULT_CLEANUP_DELAYS_MS,
   log = console.log,
@@ -219,6 +299,7 @@ export async function cleanupWithBackoff(label, fn, {
       log(`CLEAN ${label}: ${JSON.stringify(response)}`);
       return response;
     } catch (err) {
+      if (['PIE_EDITOR_BUSY', 'PIE_OWNERSHIP_EPOCH_CHANGED'].includes(err.code)) throw err;
       lastError = err;
       log(`CLEAN ${label} retry after ${delay}ms failed: ${err.message}`);
     }
@@ -227,46 +308,40 @@ export async function cleanupWithBackoff(label, fn, {
 }
 
 export async function stopPIEAndWaitForStopped({
-  stop,
-  getState,
-  delaysMs = DEFAULT_CLEANUP_DELAYS_MS,
-  unwrap = unwrapLiveSmokeResponse,
-  log = console.log,
-} = {}) {
-  if (typeof stop !== 'function') {
-    throw new TypeError('stopPIEAndWaitForStopped requires a stop function');
-  }
-  if (typeof getState !== 'function') {
-    throw new TypeError('stopPIEAndWaitForStopped requires a getState function');
-  }
-
-  let lastError = null;
-  let lastStopResponse = null;
+  sessionId, ownershipEpoch, stop, getOwnership, getState, delaysMs = DEFAULT_CLEANUP_DELAYS_MS, log = console.log,
+}) {
+  if (!isPieSessionId(sessionId)) throw new Error('Guarded PIE cleanup requires the session UUID.');
+  if (!isPieSessionId(ownershipEpoch)) throw new Error('Guarded PIE cleanup requires the editor ownership epoch.');
+  let lastError;
   for (const delay of delaysMs) {
+    // Stopping an unknown ID also retires it. A delayed start carrying this ID
+    // then cannot create a session after the caller has deleted its fixtures.
+    let stopState;
     try {
-      lastStopResponse = await stop();
-    } catch (err) {
-      lastError = err;
-      log(`CLEAN stop_pie retry before ${delay}ms wait failed: ${err.message}`);
+      stopState = readPieOwnership(unwrapLiveSmokeResponse('stop_pie', await stop(sessionId, ownershipEpoch)), sessionId, ownershipEpoch);
+    } catch (error) {
+      if (error.code === 'PIE_OWNERSHIP_EPOCH_CHANGED') throw error;
+      lastError = error;
+      log(`CLEAN guarded PIE stop: ${error.message}`);
     }
-
+    if (stopState?.state === 'foreign') throw new Error(`PIE session ${sessionId} is foreign. The other session remains active.`);
     await sleep(delay);
-
+    let ownership;
     try {
-      const stateResponse = await getState();
-      const state = unwrap('final_pie_state', stateResponse);
-      if (!state.pie_running) {
-        return { stop: lastStopResponse, state, stateResponse };
+      ownership = readPieOwnership(unwrapLiveSmokeResponse('get_pie_ownership', await getOwnership(sessionId)), sessionId, ownershipEpoch);
+      if (ownership.state === 'released' && !ownership.editor_busy) {
+        const state = unwrapLiveSmokeResponse('get_pie_session_state', await getState());
+        if (state.pie_running === false && state.active_context_count === 0
+          && Array.isArray(state.contexts) && state.contexts.length === 0) return { ownership, state };
       }
-      lastError = new Error(`PIE still running: ${JSON.stringify(state)}`);
-      log(`CLEAN final_pie_state retry after ${delay}ms failed: ${lastError.message}`);
-    } catch (err) {
-      lastError = err;
-      log(`CLEAN final_pie_state retry after ${delay}ms failed: ${err.message}`);
+      lastError = new Error(`PIE session ${sessionId} is ${ownership.state}, editor_busy=${ownership.editor_busy}.`);
+    } catch (error) {
+      if (error.code === 'PIE_OWNERSHIP_EPOCH_CHANGED') throw error;
+      lastError = error;
     }
+    if (ownership?.state === 'foreign') break;
   }
-
-  throw lastError || new Error('PIE stop did not produce a session state');
+  throw lastError || new Error('Could not verify retirement of the owned PIE session.');
 }
 
 export function isNotFoundCleanupError(err) {

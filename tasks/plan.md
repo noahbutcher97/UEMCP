@@ -147,6 +147,13 @@ execution, shared decoding of custom exports and instanced structs, and direct
 saved-package reads for RigVM and Chooser. Use the [unit checklist](todo.md#extensible-headless-workloads-and-direct-package-inspection)
 to track independent review, fixes and verification for each unit.
 
+The [fixture lifetime and deferred coverage plan](../docs/plans/fixture-lifetime-and-coverage.md)
+continues with Units 21–37. Qualify fixture ownership across the native suite
+first, then extend saved-package inspection (DR-2a), ticking and rendered
+workloads (EN-33), and inspection of cooker-produced packages (DR-3).
+The [unit checklist](todo.md#fixture-lifetime-and-deferred-coverage) tracks each
+independent review, fix round and final replay.
+
 | Unit | Outcome and backlog coverage | First independently useful slice | Completion evidence for that slice |
 |---|---|---|---|
 | U1 — Trustworthy command contracts | Users can trust validation and result fields. BUG-3; EN-8 P1; EN-5. | Correct timer compile/ghost-link failure reporting. Separately reproduce unknown-parameter handling, then add schema checks where they prevent that defect class. | A failing compile/link cannot report success; negative tests exercise actual failures. Unknown parameters fail before action when that slice is taken. |

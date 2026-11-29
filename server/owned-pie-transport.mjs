@@ -1,3 +1,4 @@
+import { isPieSessionId, isRejectedOwnedPieStart, readPieOwnership } from './pie-ownership.mjs';
 import { TOOL_REQUIREMENT_KINDS } from './tool-requirements.mjs';
 
 export class PieLifecycleError extends Error {
@@ -42,18 +43,16 @@ export async function withinDeadline(operation, deadlineAt) {
   }
 }
 
-const COMMANDS = new Set(['start_pie', 'stop_pie', 'get_pie_session_state', 'get_pie_actor_state']);
+const COMMANDS = new Set(['start_pie', 'stop_pie', 'get_pie_ownership', 'get_pie_session_state', 'get_pie_actor_state']);
 const MUTATIONS = new Set(['start_pie', 'stop_pie']);
-const REJECTED_WITHOUT_MUTATION = {
-  start_pie: new Set(['NO_EDITOR', 'ALREADY_RUNNING', 'INVALID_PIE_MODE']),
-  stop_pie: new Set(['NO_EDITOR']),
-};
+const stopRejections = new Set(['NO_EDITOR', 'INVALID_SESSION_ID', 'INVALID_OWNERSHIP_EPOCH',
+  'PIE_OWNERSHIP_EPOCH_CHANGED', 'PIE_OWNERSHIP_LIMIT']);
 
 // A dedicated adapter/ConnectionManager belongs to one owned-host qualification.
 // Reconciliation is out of band: it must drain late commands before confirming stopped.
-export function createOwnedPieTransport({ projectContext, connectionManager, verifyOwnedHost, reconcile }) {
-  if (!projectContext || !connectionManager || typeof verifyOwnedHost !== 'function' || typeof reconcile !== 'function') {
-    throw new TypeError('ProjectContext, ConnectionManager, verifyOwnedHost and reconcile are required.');
+export function createOwnedPieTransport({ projectContext, connectionManager, verifyOwnedHost, reconcileOwnedSession }) {
+  if (!projectContext || !connectionManager || typeof verifyOwnedHost !== 'function' || typeof reconcileOwnedSession !== 'function') {
+    throw new TypeError('ProjectContext, ConnectionManager, verifyOwnedHost and session-scoped reconcileOwnedSession are required.');
   }
   const generation = projectContext.generation;
   const identity = projectContext.identity?.canonicalUprojectPath;
@@ -61,6 +60,7 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
   let busy = false;
   let retainedMutation;
   let ambiguity;
+  let ownershipEpoch;
   let reconciliationAttempted = false;
   let verificationSettled;
 
@@ -110,12 +110,23 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
       ready();
       if (!COMMANDS.has(command)) throw new PieLifecycleError('PIE_COMMAND_UNSUPPORTED', `Unsupported command: ${command}`);
       remainingMs(deadlineAt);
+      const guarded = MUTATIONS.has(command) || command === 'get_pie_ownership';
+      if (guarded && !isPieSessionId(params.session_id)) {
+        throw new PieLifecycleError('INVALID_SESSION_ID', 'A canonical PIE session UUID is required.');
+      }
+      if (MUTATIONS.has(command) && !isPieSessionId(params.expected_ownership_epoch)) {
+        throw new PieLifecycleError('INVALID_OWNERSHIP_EPOCH', 'A pinned editor ownership epoch is required.');
+      }
+      if (MUTATIONS.has(command) && ownershipEpoch && params.expected_ownership_epoch !== ownershipEpoch) {
+        throw new PieLifecycleError('PIE_OWNERSHIP_EPOCH_CHANGED', 'A different ownership epoch was supplied.');
+      }
+      const wireCommand = MUTATIONS.has(command) ? command + '_owned' : command;
       if (busy) throw new PieLifecycleError('PIE_ADAPTER_BUSY', 'PIE adapter already has an operation in flight.');
       busy = true;
       let dispatched = false;
       let mutation;
       try {
-        const response = await withinDeadline(() => connectionManager.send('tcp-55558', command, params, {
+        const response = await withinDeadline(() => connectionManager.send('tcp-55558', wireCommand, params, {
           skipCache: true,
           deadlineAt,
           timeoutMs: remainingMs(deadlineAt),
@@ -131,18 +142,22 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
         if (response?.status !== 'success' || !response.result || typeof response.result !== 'object' || Array.isArray(response.result)) {
           throw new PieLifecycleError('PIE_INVALID_ENVELOPE', 'Expected a bridge success/result object.');
         }
-        if ((command === 'start_pie' && (response.result.requested !== true || response.result.mode !== 'viewport'))
-          || (command === 'stop_pie' && !(response.result.was_running === false
-            || (response.result.was_running === true && response.result.requested_stop === true)))) {
-          throw new PieLifecycleError('PIE_INVALID_ENVELOPE', 'Lifecycle mutation acknowledgement is incomplete.');
+        if (guarded) {
+          const result = readPieOwnership(response.result, params.session_id, ownershipEpoch ?? params.expected_ownership_epoch);
+          ownershipEpoch ??= result.ownership_epoch;
+          if ((command === 'start_pie' && (!result.owned || result.mode !== 'viewport' || typeof result.requested !== 'boolean'))
+            || (command === 'stop_pie' && typeof result.requested_stop !== 'boolean')) {
+            throw new PieLifecycleError('PIE_INVALID_ENVELOPE', 'Owned PIE mutation acknowledgement is incomplete.');
+          }
         }
         return response.result;
       } catch (error) {
         // Only source-verified pre-mutation handler errors confirm rejection.
         // Unknown wire, transport and timeout failures may follow a remote mutation.
-        const confirmedRejection = error.wireError && REJECTED_WITHOUT_MUTATION[command]?.has(error.code);
+        const confirmedRejection = command === 'start_pie' ? isRejectedOwnedPieStart(error)
+          : command === 'stop_pie' && error.wireError && stopRejections.has(error.code);
         if (dispatched && MUTATIONS.has(command) && !confirmedRejection) {
-          lock({ command, code: error.code || 'TRANSPORT_ERROR' });
+          lock({ command, session_id: params.session_id, ownership_epoch: params.expected_ownership_epoch, code: error.code || 'TRANSPORT_ERROR' });
           retainedMutation = mutation;
           mutation = undefined;
         }
@@ -153,10 +168,14 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
         busy = false;
       }
     },
-    async reconcile(reason, deadlineAt) {
+    async reconcile(reason, deadlineAt, sessionId = ambiguity?.session_id) {
       if (state === 'closed') throw new PieLifecycleError('PIE_ADAPTER_LOCKED', 'PIE adapter is closed.');
       if (busy) throw new PieLifecycleError('PIE_ADAPTER_BUSY', 'PIE adapter already has an operation in flight.');
       if (reconciliationAttempted) throw new PieLifecycleError('PIE_ADAPTER_LOCKED', 'Reconciliation was already attempted; the owner must handle any pending callback out of band.');
+      if (ambiguity?.session_id && ambiguity.session_id !== sessionId) {
+        throw new PieLifecycleError('INVALID_SESSION_ID', 'Reconciliation must use the dispatched session ID.');
+      }
+      const epoch = ambiguity?.ownership_epoch ?? ownershipEpoch;
       reconciliationAttempted = true;
       lock(ambiguity || { code: reason?.code || 'LIFECYCLE_FAILED' });
       busy = true;
@@ -164,9 +183,10 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
         // Do not overlap a timed-out verifier with reconciliation. If this wait
         // expires, later settlement cannot invoke the owner or close the adapter.
         if (verificationSettled) await withinDeadline(() => verificationSettled, deadlineAt);
-        const proof = await withinDeadline(options => reconcile({ ...options, identity, generation, reason, ambiguity }), deadlineAt);
-        if (proof?.owned !== true || proof.stopped !== true || proof.pendingOperationsDrained !== true) {
-          throw new PieLifecycleError('PIE_RECONCILIATION_UNVERIFIED', 'Reconciliation must prove ownership, drained operations and stopped PIE.');
+        const proof = await withinDeadline(options => reconcileOwnedSession({ ...options, identity, generation, reason, ambiguity, session_id: sessionId, ownership_epoch: epoch }), deadlineAt);
+        if (proof?.owned !== true || proof.stopped !== true || proof.pendingOperationsDrained !== true
+          || (sessionId !== undefined && (proof.session_id !== sessionId || !epoch || proof.ownership_epoch !== epoch))) {
+          throw new PieLifecycleError('PIE_RECONCILIATION_UNVERIFIED', 'Reconciliation must prove that the scoped PIE session was retired and pending operations drained.');
         }
         if (retainedMutation !== undefined) projectContext.endMutation(retainedMutation);
         retainedMutation = undefined;

@@ -66,6 +66,50 @@ console.log('\n── W-BP-PIE Routing and Params ──');
 
 {
   const fake = new FakeTcpResponder();
+  const session_id = '01aa229f-1677-4d56-8957-47061f282eed';
+  const ownership_epoch = '618be774-53a5-4ac2-92c0-2b3174d320ab';
+  fake.on('ping', { status: 'success' });
+  fake.onDefault({ status: 'error', code: 'UNKNOWN_COMMAND', error: 'Unknown command' });
+  for (const tool of ['start_pie', 'stop_pie']) {
+    fake.on(tool, { status: 'success', result: {} });
+  }
+  const { config } = createTestConfig(join(REPO_ROOT, 'server', 'fixtures', 'uemcp-fixture'), fake);
+  const cm = new ConnectionManager(config);
+  for (const tool of ['start_pie', 'stop_pie', 'get_pie_ownership']) {
+    await t.assertRejects(() => executeMenhanceTool(tool, { session_id, expected_ownership_epoch: ownership_epoch }, cm), /plugin lacks guarded PIE controls/,
+      tool + ' gives upgrade guidance for an older plugin');
+    await t.assertRejects(() => executeMenhanceTool(tool, { sessionId: session_id }, cm), /session_id/,
+      tool + ' refuses a misspelled guard instead of dispatching without ownership');
+    await t.assertRejects(() => executeMenhanceTool(tool, { session_id: '' }, cm), /UUID/,
+      tool + ' rejects an empty ID before dispatch');
+    await t.assertRejects(() => executeMenhanceTool(tool, { expected_ownership_epoch: ownership_epoch }, cm), /session_id/,
+      tool + ' refuses an epoch without a request ID');
+    const wire = tool === 'get_pie_ownership' ? tool : tool + '_owned';
+    t.assert(fake.callsFor(wire).length === 1 && fake.lastCall(wire).params.session_id === session_id &&
+      fake.lastCall(wire).params.expected_ownership_epoch === ownership_epoch,
+      tool + ' sent only the guarded command with the original ID');
+  }
+  t.assert(!fake.callsFor('start_pie').length && !fake.callsFor('stop_pie').length,
+    'an old editor with working global controls received zero global calls');
+  await executeMenhanceTool('start_pie', {}, cm);
+  await executeMenhanceTool('stop_pie', {}, cm);
+  t.assert(fake.callsFor('start_pie').length === 1 && fake.callsFor('stop_pie').length === 1,
+    'legacy callers still reach their original commands');
+  fake.on('get_pie_ownership', { status: 'success', result: { session_id, ownership_epoch, state: 'queued', owned: true, editor_busy: true } });
+  await executeMenhanceTool('get_pie_ownership', { session_id }, cm);
+  fake.on('get_pie_ownership', { status: 'success', result: { session_id, ownership_epoch, state: 'foreign', owned: false, editor_busy: true } });
+  const current = await executeMenhanceTool('get_pie_ownership', { session_id }, cm);
+  t.assert(current.result.state === 'foreign' && fake.callsFor('get_pie_ownership').length === 3,
+    'recovery reads observe replacement sessions immediately');
+  fake.on('stop_pie_owned', { status: 'success', result: { was_running: false } });
+  await t.assertRejects(() => executeMenhanceTool('stop_pie', { session_id }, cm), /ownership response/,
+    'a generic success envelope cannot acknowledge guarded cleanup');
+  await t.assertRejects(() => executeMenhanceTool('start_pie', { session_id, mode: 'standalone' }, cm), /in-process/,
+    'a guarded caller gets the supported mode choices before an external process can start');
+}
+
+{
+  const fake = new FakeTcpResponder();
   fake.on('ping', { status: 'success' });
   fake.on('get_pie_session_state', {
     status: 'success',

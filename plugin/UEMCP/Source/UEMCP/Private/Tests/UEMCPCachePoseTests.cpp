@@ -26,6 +26,7 @@
 #include "MCPCommandRegistry.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "UEMCPAnimationFixtureChecks.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
 
@@ -34,21 +35,32 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPCachedPoseReferences, "UEMCP.Animation.Ca
 bool FUEMCPCachedPoseReferences::RunTest(const FString& Parameters)
 {
 	if (!TestTrue(TEXT("Idle history"), GEditor && GEditor->Trans && !GEditor->Trans->IsActive() && !GUndo)) return false;
+	UEMCP::Tests::FAnimationFixtureCaller Caller(*this);
+	if (!Caller.SeedRedo()) return false;
+	UEMCP::Tests::FScopedFixtureHistory History;
 	const FString Leaf = TEXT("ABP_Cache_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	auto* Package = CreatePackage(*(TEXT("/Game/__UEMCPTests/") + Leaf));
+	if (!TestNotNull(TEXT("Animation fixture package"), Package)) return false;
+	UAnimBlueprint* BP = nullptr;
+	ON_SCOPE_EXIT
+	{
+		History.ReleaseTransactions();
+		if (BP)
+		{
+			FAssetRegistryModule::AssetDeleted(BP);
+			BP->ClearFlags(RF_Public | RF_Standalone);
+		}
+		UEMCP::Tests::ReleaseFixturePackageFlags(*Package);
+	};
 	auto* Factory = NewObject<UAnimBlueprintFactory>();
 	Factory->TargetSkeleton = LoadObject<USkeleton>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube_Skeleton.SkeletalCube_Skeleton"));
 	if (!TestNotNull(TEXT("Skeleton"), Factory->TargetSkeleton.Get())) return false;
-	auto* BP = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(), Package, FName(*Leaf), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
+	BP = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(), Package, FName(*Leaf), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
 	if (!TestNotNull(TEXT("AnimBP"), BP)) return false;
 	FAssetRegistryModule::AssetCreated(BP);
-	ON_SCOPE_EXIT { FAssetRegistryModule::AssetDeleted(BP); Package->SetDirtyFlag(false); BP->ClearFlags(RF_Public | RF_Standalone); };
+	Caller.Retain(*BP, *Factory->TargetSkeleton);
 	auto* Graph = FindObject<UEdGraph>(BP, TEXT("AnimGraph"));
 	if (!TestNotNull(TEXT("Graph"), Graph)) return false;
-	TStrongObjectPtr<UTransactor> Prior(GEditor->Trans.Get());
-	TStrongObjectPtr<UTransBuffer> History(NewObject<UTransBuffer>());
-	History->Initialize(8 * 1024 * 1024);
-	TGuardValue<decltype(GEditor->Trans)> PrivateHistory(GEditor->Trans, History.Get());
 	auto Invoke = [&](const FString& Op, const FString& Name, const FGuid& SaveId)
 	{
 		auto Args = MakeShared<FJsonObject>();

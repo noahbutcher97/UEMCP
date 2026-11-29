@@ -65,11 +65,11 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "UObject/Package.h"
-#include "UObject/UObjectHash.h"
 #include "UObject/UObjectGlobals.h"
 
 #include "MCPCommandRegistry.h"
 #include "UEMCPTestObject.h"
+#include "UEMCPFixtureLifetime.h"
 #include "AnimSlotInsertion.h"
 #include "ScopedTransaction.h"
 #include "BlueprintEditorSettings.h"
@@ -93,18 +93,13 @@ namespace UEMCP::Blueprint::Tests
 	/** One unsaved package and its private Undo history, including partial setup and early returns. */
 	struct FFixtureBlueprint
 	{
-		TStrongObjectPtr<UTransactor> EditorHistory{GEditor->Trans.Get()};
-		TStrongObjectPtr<UTransBuffer> History{NewObject<UTransBuffer>()};
-		TGuardValue<decltype(GEditor->Trans)> UseHistory{GEditor->Trans, History.Get()};
+		UEMCP::Tests::FScopedFixtureHistory History;
 		UBlueprint* Blueprint = nullptr;
 		UPackage* Package = nullptr;
 		FString PackagePath;
 
 		// Some tests create the Blueprint through a handler or an animation factory.
-		FFixtureBlueprint()
-		{
-			History->Initialize(8 * 1024 * 1024);
-		}
+		FFixtureBlueprint() = default;
 
 		explicit FFixtureBlueprint(UClass* ParentClass, EBlueprintType BlueprintType = BPTYPE_Normal)
 			: FFixtureBlueprint()
@@ -126,7 +121,7 @@ namespace UEMCP::Blueprint::Tests
 
 		~FFixtureBlueprint()
 		{
-			History->Reset(NSLOCTEXT("UEMCPTests", "BlueprintFixtureCleanup", "Release Blueprint fixture transactions"));
+			History.ReleaseTransactions();
 			if (Blueprint)
 			{
 				FAssetRegistryModule::AssetDeleted(Blueprint);
@@ -134,14 +129,7 @@ namespace UEMCP::Blueprint::Tests
 			}
 			if (Package)
 			{
-				Package->SetDirtyFlag(false);
-				Package->ClearFlags(RF_Standalone);
-				// Package metadata and generated objects can independently have RF_Standalone.
-				ForEachObjectWithPackage(Package, [](UObject* Object)
-				{
-					Object->ClearFlags(RF_Standalone);
-					return true;
-				});
+				UEMCP::Tests::ReleaseFixturePackageFlags(*Package);
 				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 			}
 		}
@@ -3259,6 +3247,10 @@ bool FUEMCPWriterPinDefaultsTest::RunTest(const FString&)
 	AddFixtureVariable(Fixture.Blueprint, TEXT("Big"), UEdGraphSchema_K2::PC_Int64);
 	AddFixtureVariable(Fixture.Blueprint, TEXT("Octet"), UEdGraphSchema_K2::PC_Byte);
 	AddFixtureVariable(Fixture.Blueprint, TEXT("Wide"), UEdGraphSchema_K2::PC_Real, UEdGraphSchema_K2::PC_Double);
+	FEdGraphPinType ObjectType;
+	ObjectType.PinCategory = UEdGraphSchema_K2::PC_Object;
+	ObjectType.PinSubCategoryObject = UObject::StaticClass();
+	FBlueprintEditorUtils::AddMemberVariable(Fixture.Blueprint, TEXT("BorrowedAsset"), ObjectType);
 	UEdGraph* Graph = FixtureEventGraph(Fixture.Blueprint);
 	if (!TestNotNull(TEXT("event graph"), Graph)) return false;
 	TSharedPtr<FJsonObject> Params = MakeShared<FJsonObject>();
@@ -3316,11 +3308,28 @@ bool FUEMCPWriterPinDefaultsTest::RunTest(const FString&)
 	Defaults->RemoveField(TEXT("NewScale3D"));
 	Params->SetStringField(TEXT("target"), TEXT("MissingUEMCPWriterOwner"));
 	TestEqual(TEXT("explicit missing owner cannot select self"), ErrorCodeOf(Dispatch(Call, Params)), FString(TEXT("TARGET_CLASS_NOT_FOUND")));
+	Params->RemoveField(TEXT("target"));
+	TStrongObjectPtr<UObject> Borrowed(LoadObject<UObject>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+	if (!TestNotNull(TEXT("Borrowed object for pin defaults"), Borrowed.Get())) return false;
+	const FString BorrowedPath = Borrowed->GetPathName();
+	TWeakObjectPtr<UObject> ObservedInput(Borrowed.Get());
+	Params->SetStringField(TEXT("variable_name"), TEXT("BorrowedAsset"));
+	Defaults->SetStringField(TEXT("BorrowedAsset"), BorrowedPath);
+	Defaults->SetStringField(TEXT("UnknownInput"), BorrowedPath);
+	TestEqual(TEXT("Bad pin rejects the candidate with a borrowed default"), ErrorCodeOf(Dispatch(Set, Params)), FString(TEXT("PIN_NOT_FOUND")));
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	if (!TestTrue(TEXT("Borrowed pin input survives rejected edit and collection"), ObservedInput.IsValid())) return false;
 	TestEqual(TEXT("rejections preserve membership"), Graph->Nodes.Num(), NodeCount);
 	TestFalse(TEXT("rejections preserve clean package"), Fixture.Package->IsDirty());
 	TestEqual(TEXT("rejections preserve Undo history"), GEditor->Trans->GetQueueLength(), QueueLength);
 
-	Params->RemoveField(TEXT("target"));
+	Defaults->RemoveField(TEXT("UnknownInput"));
+	const auto BorrowedResult = ResultOf(Dispatch(Set, Params));
+	UEdGraphNode* BorrowedNode = FindNodeByGuid(Graph, StringFieldOr(BorrowedResult, TEXT("node_id")));
+	if (!TestNotNull(TEXT("Retry publishes the requested setter"), BorrowedNode)) return false;
+	TestTrue(TEXT("Retry's pin points to the same borrowed object"), BorrowedNode->FindPinChecked(TEXT("BorrowedAsset"), EGPD_Input)->DefaultObject == ObservedInput.Get());
+	Defaults->RemoveField(TEXT("BorrowedAsset"));
+	Params->SetStringField(TEXT("variable_name"), TEXT("Amount"));
 	for (const TCHAR* Valid : { TEXT("2,3,4"), TEXT("(X=2,Y=3,Z=4)"), TEXT("X=2e0 Y=3.0 Z=+4") })
 	{
 		Defaults->SetStringField(TEXT("NewScale3D"), Valid);

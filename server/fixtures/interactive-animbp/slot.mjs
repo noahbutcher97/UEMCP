@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
 
+export async function withAlwaysSaveOnCompile(fixture, label, operation) {
+  try {
+    const policy = await fixture('enable-save-on-compile', label + '-policy');
+    assert.match(policy, /always/i);
+    return await operation();
+  } finally {
+    await fixture('restore-save-on-compile', label + '-original-policy');
+  }
+}
+
 export async function qualifyMontageSlot({
   asset, mesh, reload, call, probeValue, select, verify, read, fixture, history, same, compile, contentHashes, savedSlots,
 }) {
@@ -62,15 +72,11 @@ export async function qualifyMontageSlot({
   const broken = await verify('slot-broken');
   async function compileAndCheckDisk(label, revision) {
     const files = contentHashes();
-    const policy = await fixture('enable-save-on-compile', label + '-policy');
-    assert.match(policy, /always/i);
-    try {
+    return withAlwaysSaveOnCompile(fixture, label, async () => {
       const result = await insert('apply', { compile: true, expected_revision: revision });
       assert.deepEqual(contentHashes(), files, 'Slot insertion with compilation saved content under Always');
       return result;
-    } finally {
-      await fixture('restore-save-on-compile', label + '-original-policy');
-    }
+    });
   }
   const failed = await compileAndCheckDisk('slot-failure', await revision());
   assert.equal(failed.outcome, 'applied_compile_failed');

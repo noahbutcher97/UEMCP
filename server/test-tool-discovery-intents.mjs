@@ -49,6 +49,7 @@ assertTopIncludes('blueprint graph pins saved function inspect', 'inspect_bluepr
 assertTopIncludes('blueprint node pins function call arguments', 'inspect_blueprint_inputs');
 assertTopIncludes('who references this asset', 'get_asset_references');
 assertTopIncludesAny('PIE actor runtime state', ['get_pie_actor_state', 'sample_pie_actor_state']);
+assertTopIncludes('recover my Play In Editor session after a lost reply', 'get_pie_ownership');
 assertTopIncludes('Python command', 'run_python_command');
 assertTopIncludes('list exports choose export', 'list_asset_exports');
 const enhancedQuery = 'bind Enhanced Input action to pawn';

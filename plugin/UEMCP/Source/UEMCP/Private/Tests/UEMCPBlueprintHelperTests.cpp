@@ -15,6 +15,8 @@
 #include "EdGraphSchema_K2.h"
 #include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/StrongObjectPtr.h"
 
 #include "BlueprintHandlerHelpers.h"
 #include "UEMCPTestObject.h"
@@ -124,6 +126,16 @@ bool FUEMCPBlueprintHelpersVariableDefaultsTest::RunTest(const FString& Paramete
 	using namespace UEMCP::Blueprint::HelperTests;
 
 	UUEMCPTestObject* Obj = NewObject<UUEMCPTestObject>();
+	TStrongObjectPtr<UUEMCPTestObject> Owner(Obj);
+	TWeakObjectPtr<UUEMCPTestObject> Observed(Obj);
+	ON_SCOPE_EXIT
+	{
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		TestTrue(TEXT("Reflected fixture held through GC"), Observed.IsValid());
+		Owner.Reset();
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		TestFalse(TEXT("Unowned reflected fixture releases"), Observed.IsValid());
+	};
 	if (!Obj)
 	{
 		AddError(TEXT("failed to allocate UUEMCPTestObject"));

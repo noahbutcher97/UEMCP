@@ -78,6 +78,7 @@ echo.
  "%UPROJECT%" ^
  -run=NullCommandlet ^
  -unattended ^
+ "-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False,[/Script/UnrealEd.AnalyticsPrivacySettings]:bSendUsageData=False" ^
  -nop4 ^
  -nosplash ^
  -LogCmds="LogUEMCP Verbose, LogPluginManager Verbose" ^

@@ -7,32 +7,95 @@
 #include "NameColumn.h"
 #include "ObjectChooser_Asset.h"
 #include "HAL/FileManager.h"
+#include "Misc/FeedbackContext.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "UObject/SavePackage.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectHash.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Dom/JsonObject.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
+#include "Serialization/JsonSerializer.h"
+#endif
 
 namespace
 {
 	const TCHAR* const ChooserObject = TEXT("/Game/ChooserFixture/CT_Selection.CT_Selection");
+	const TCHAR* const ResultNames[] = { TEXT("Idle"), TEXT("Run"), TEXT("Removed"), TEXT("Fallback") };
 
-	UObject* NewChooserFixtureAsset(UClass* Type, const TCHAR* Name)
+	FString FixturePackageName(const TCHAR* Name)
 	{
-		const FString Path = FString(TEXT("/Game/ChooserFixture/")) + Name;
-		if (FindPackage(nullptr, *Path) || FPackageName::DoesPackageExist(Path)) return nullptr;
-		return NewObject<UObject>(CreatePackage(*Path), Type, FName(Name), RF_Public | RF_Standalone | RF_Transactional);
+		return FString(TEXT("/Game/ChooserFixture/")) + Name;
 	}
 
-	bool SaveChooserFixtureAsset(UObject* Object)
+	FString FixtureFilename(const FString& PackageName)
 	{
-		UPackage* Package = Object->GetPackage();
-		const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
-		IFileManager::Get().MakeDirectory(*FPaths::GetPath(File), true);
-		FAssetRegistryModule::AssetCreated(Object);
-		Package->MarkPackageDirty();
-		FSavePackageArgs Args;
-		Args.TopLevelFlags = RF_Public | RF_Standalone;
-		return UPackage::SavePackage(Package, Object, *File, Args);
+		return FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
 	}
+
+	bool IsFixtureFileFree(const FString& File)
+	{
+		IFileManager& Files = IFileManager::Get();
+		return !Files.FileExists(*File) && !Files.DirectoryExists(*File) && !Files.FileExists(*FPaths::GetPath(File));
+	}
+
+	bool IsFixtureDestinationFree(const TCHAR* Name)
+	{
+		const FString Path = FixturePackageName(Name);
+		return !FindPackage(nullptr, *Path) && !FPackageName::DoesPackageExist(Path) && IsFixtureFileFree(FixtureFilename(Path));
+	}
+
+	// Only drafts are retired. A saved result stays available to the persisted table and its readers.
+	class FFixtureAssetDraft
+	{
+		TStrongObjectPtr<UObject> Object;
+
+	public:
+		template<typename T>
+		T* Create(const TCHAR* Name)
+		{
+			if (!IsFixtureDestinationFree(Name)) return nullptr;
+			T* Asset = NewObject<T>(CreatePackage(*FixturePackageName(Name)), FName(Name), RF_Public | RF_Standalone | RF_Transactional);
+			Object.Reset(Asset);
+			return Asset;
+		}
+
+		bool Save()
+		{
+			UPackage* Package = Object->GetPackage();
+			const FString File = FixtureFilename(Package->GetName());
+			if (!IFileManager::Get().MakeDirectory(*FPaths::GetPath(File), true)) return false;
+			FAssetRegistryModule::AssetCreated(Object.Get());
+			Package->MarkPackageDirty();
+			FSavePackageArgs Args;
+			Args.TopLevelFlags = RF_Public | RF_Standalone;
+			Args.Error = GWarn;
+			// Registry and dirty-state listeners ran synchronously and could have occupied this filename.
+			if (!IsFixtureFileFree(File) || !UPackage::SavePackage(Package, Object.Get(), *File, Args))
+			{
+				FAssetRegistryModule::AssetDeleted(Object.Get());
+				return false;
+			}
+			Object.Reset();
+			return true;
+		}
+
+		~FFixtureAssetDraft()
+		{
+			if (!Object.IsValid()) return;
+			UPackage* Package = Object->GetPackage();
+			Package->SetDirtyFlag(false);
+			Package->ClearFlags(RF_Standalone);
+			ForEachObjectWithPackage(Package, [](UObject* Member)
+			{
+				Member->ClearFlags(RF_Standalone | RF_Public);
+				Member->SetFlags(RF_Transient);
+				return true;
+			});
+		}
+	};
 
 	UChooserTable* LoadChooserFixture()
 	{
@@ -44,7 +107,12 @@ namespace
 bool UChooserFixtureLibrary::CreateChooserFixture()
 {
 #if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
-	UChooserTable* Table = Cast<UChooserTable>(NewChooserFixtureAsset(UChooserTable::StaticClass(), TEXT("CT_Selection")));
+	if (!IsFixtureDestinationFree(TEXT("CT_Selection"))) return false;
+	for (const TCHAR* Name : ResultNames)
+		if (!IsFixtureDestinationFree(Name)) return false;
+
+	FFixtureAssetDraft TableDraft;
+	UChooserTable* Table = TableDraft.Create<UChooserTable>(TEXT("CT_Selection"));
 	if (!Table) return false;
 	Table->OutputObjectType = UAnimMontage::StaticClass();
 	Table->ContextData.AddDefaulted_GetRef().InitializeAs<FContextObjectTypeStruct>();
@@ -55,11 +123,11 @@ bool UChooserFixtureLibrary::CreateChooserFixture()
 	auto& Filter = Column.GetMutable<FChooserNameColumn>();
 	Filter.InputValue.InitializeAs<FNameContextProperty>();
 	Filter.InputValue.GetMutable<FNameContextProperty>().Binding.PropertyBindingChain.Add(GET_MEMBER_NAME_CHECKED(FUEMCPChooserInput, Key));
-	const TCHAR* Names[] = { TEXT("Idle"), TEXT("Run"), TEXT("Removed"), TEXT("Fallback") };
-	for (int32 Index = 0; Index < 4; ++Index)
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(ResultNames); ++Index)
 	{
-		UObject* Anim = NewChooserFixtureAsset(UAnimMontage::StaticClass(), Names[Index]);
-		if (!Anim || !SaveChooserFixtureAsset(Anim)) return false;
+		FFixtureAssetDraft AnimDraft;
+		UAnimMontage* Anim = AnimDraft.Create<UAnimMontage>(ResultNames[Index]);
+		if (!Anim || !AnimDraft.Save()) return false;
 		FInstancedStruct& Entry = Index == 3 ? Table->FallbackResult : Table->ResultsStructs.AddDefaulted_GetRef();
 		if (Index == 1)
 		{
@@ -73,12 +141,12 @@ bool UChooserFixtureLibrary::CreateChooserFixture()
 		}
 		if (Index < 3)
 		{
-			Filter.RowValues.AddDefaulted_GetRef().Value = FName(Names[Index]);
+			Filter.RowValues.AddDefaulted_GetRef().Value = FName(ResultNames[Index]);
 			Table->DisabledRows.Add(Index == 2);
 		}
 	}
 	Table->Compile(true);
-	return SaveChooserFixtureAsset(Table);
+	return TableDraft.Save();
 #else
 	return false;
 #endif
@@ -87,8 +155,8 @@ bool UChooserFixtureLibrary::CreateChooserFixture()
 bool UChooserFixtureLibrary::CreateInstancedStructFixture()
 {
 #if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
-	UUEMCPFixtureInstancedAsset* Asset = Cast<UUEMCPFixtureInstancedAsset>(NewChooserFixtureAsset(
-		UUEMCPFixtureInstancedAsset::StaticClass(), TEXT("DA_Instances")));
+	FFixtureAssetDraft Draft;
+	UUEMCPFixtureInstancedAsset* Asset = Draft.Create<UUEMCPFixtureInstancedAsset>(TEXT("DA_Instances"));
 	if (!Asset) return false;
 	Asset->Value.InitializeAs<FFilePath>();
 	Asset->Value.GetMutable<FFilePath>().FilePath = TEXT("Authoring/Inside.txt");
@@ -105,7 +173,7 @@ bool UChooserFixtureLibrary::CreateInstancedStructFixture()
 	FInstancedStruct& Tail = Asset->Values.AddDefaulted_GetRef();
 	Tail.InitializeAs<FFilePath>();
 	Tail.GetMutable<FFilePath>().FilePath = TEXT("Authoring/After.txt");
-	return SaveChooserFixtureAsset(Asset);
+	return Draft.Save();
 #else
 	return false;
 #endif
@@ -180,3 +248,52 @@ FString UChooserFixtureLibrary::EvaluateChooserFixture(FName Key, bool bProvideI
 	return {};
 #endif
 }
+
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChooserExistingResult, "UEMCPFixture.Chooser.ExistingResultPreservesCaller",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FChooserExistingResult::RunTest(const FString&)
+{
+	// A regression could write an earlier result. Only exercise the public fixed paths in a fresh owned host.
+	FString ManifestText, OutputRoot;
+	TSharedPtr<FJsonObject> Manifest;
+	if (!FFileHelper::LoadFileToString(ManifestText, *(FPaths::ProjectDir() / TEXT("../host-manifest.json"))) ||
+		!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestText), Manifest) || !Manifest ||
+		!Manifest->TryGetStringField(TEXT("outputRoot"), OutputRoot) ||
+		!FPaths::IsSamePath(OutputRoot / TEXT("host/UEMCPFixture.uproject"), FPaths::GetProjectFilePath()))
+	{
+		AddError(TEXT("Chooser collision test requires a staged UEMCP-owned fixture host."));
+		return false;
+	}
+	const TCHAR* const Names[] = { TEXT("CT_Selection"), TEXT("Idle"), TEXT("Run"), TEXT("Removed"), TEXT("Fallback") };
+	auto IsFree = [](const TCHAR* Name)
+	{
+		const FString Path = FString(TEXT("/Game/ChooserFixture/")) + Name;
+		return !FindPackage(nullptr, *Path) && !FPackageName::DoesPackageExist(Path);
+	};
+	for (const TCHAR* Name : Names)
+		if (!TestTrue(FString::Printf(TEXT("Fresh destination %s"), Name), IsFree(Name))) return false;
+	const TCHAR* CallerPath = TEXT("/Game/ChooserFixture/Fallback");
+	UPackage* CallerPackage = CreatePackage(CallerPath);
+	CallerPackage->SetFlags(RF_Transient);
+	CallerPackage->ClearFlags(RF_Standalone);
+	TStrongObjectPtr<UAnimMontage> Caller(NewObject<UAnimMontage>(CallerPackage, TEXT("Fallback"), RF_Transient));
+	const TWeakObjectPtr<UAnimMontage> WeakCaller(Caller.Get());
+	const TWeakObjectPtr<UPackage> WeakPackage(CallerPackage);
+	for (int32 Attempt = 0; Attempt < 2; ++Attempt)
+	{
+		TestFalse(TEXT("Creation refuses the caller's loaded-only destination"), UChooserFixtureLibrary::CreateChooserFixture());
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Names) - 1; ++Index)
+			TestTrue(FString::Printf(TEXT("No loaded or saved package for %s"), Names[Index]), IsFree(Names[Index]));
+		TestTrue(TEXT("Caller retains its own object"), FindObject<UAnimMontage>(CallerPackage, TEXT("Fallback")) == Caller.Get());
+		TestFalse(TEXT("Caller package stays unsaved"), FPackageName::DoesPackageExist(CallerPath));
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	}
+	Caller.Reset();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Caller's released object is collectible"), WeakCaller.IsValid());
+	TestFalse(TEXT("Caller's released package is collectible"), WeakPackage.IsValid());
+	return true;
+}
+#endif

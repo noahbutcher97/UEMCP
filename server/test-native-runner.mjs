@@ -2,12 +2,13 @@
 // parser plus the runner CLI's pure helpers (buildEditorCommand,
 // resolveEngineRootForProject, parseRunnerArgs).
 // Run: node test-native-runner.mjs
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTestProfile, sha256 } from './execution-manifest.mjs';
 import { listEditorProcesses } from './editor-processes.mjs';
+import { createProcessRunner } from './deployment/process-runner.mjs';
 import { TestRunner } from './test-helpers.mjs';
 import { parseAutomationReport, summarizeReport, reportExitCode } from './native-test-report.mjs';
 import { buildEditorCommand, resolveEngineRootForProject, parseRunnerArgs, stripBom, loadReport, applyExtraArgs, main } from './run-native-tests.mjs';
@@ -53,10 +54,35 @@ try { parseAutomationReport({ nope: true }); } catch (e) { threw = e; }
 t.assert(threw && threw.code === 'REPORT_SCHEMA_UNKNOWN', 'unknown schema throws REPORT_SCHEMA_UNKNOWN');
 
 const cmd = buildEditorCommand({ engineRoot: 'C:/UE', uprojectPath: 'D:/P/P.uproject', filter: 'UEMCP', reportDir: 'C:/tmp/r', extraArgs: [] });
+t.assert(!cmd.args.includes('-log') && cmd.args.includes('-stdout') && cmd.args.includes('-FullStdOutLogOutput'),
+  'unattended tests stream the full log without asking Unreal to open a console window');
 t.assert(cmd.file.endsWith('Engine/Binaries/Win64/UnrealEditor-Cmd.exe'), 'command targets UnrealEditor-Cmd.exe');
 t.assert(cmd.args[0] === 'D:/P/P.uproject', 'first arg is the uproject');
 t.assert(cmd.args.includes('-ExecCmds=Automation RunTests UEMCP;Quit'), 'exec command runs the filter and quits');
 t.assert(cmd.args.includes('-ReportExportPath=C:/tmp/r') && cmd.args.includes('-unattended') && cmd.args.includes('-nullrhi'), 'headless flags present');
+t.assert(cmd.args.some(arg => arg.startsWith('-ini:EditorSettings:')
+  && arg.includes('bSendUnattendedBugReports=False') && arg.includes('bSendUsageData=False')),
+  'standalone native automation defaults to explicit crash report and analytics opt-outs');
+const renderedCommand = {
+  engineRoot: join(tmpdir(), 'UE'), uprojectPath: join(tmpdir(), 'YourProject.uproject'),
+  filter: 'UEMCP', reportDir: join(tmpdir(), 'native-report'), rendered: true,
+};
+const renderedArgs = buildEditorCommand(renderedCommand).args;
+t.assert(renderedArgs.includes('-RenderOffscreen') && !renderedArgs.includes('-nullrhi'), 'offscreen qualification starts a real renderer');
+let rejectedNull = false;
+try { buildEditorCommand({ ...renderedCommand, extraArgs: ['-NullRHI'] }); } catch { rejectedNull = true; }
+t.assert(rejectedNull, 'a rendered qualification refuses a conflicting NullRHI override');
+for (const [rhi, instance, duplicate, expected] of [
+  ['DirectX 11', 'worker', false, 0], ['NullRHI', 'worker', false, 1],
+  ['', 'worker', false, 1], ['DirectX 11', 'other', false, 1], ['DirectX 11', 'worker', true, 1],
+]) {
+  const device = { instance, rHI: rhi };
+  const report = parseAutomationReport({
+    devices: duplicate ? [device, device] : [device],
+    tests: [{ fullTestPath: 'Capture', state: 'Success', deviceInstance: ['worker'] }],
+  });
+  t.assert(reportExitCode(report, { requireRenderer: true }) === expected, `rendered evidence checks ${rhi || 'empty'} on ${instance}, duplicate=${duplicate}`);
+}
 
 // --extra-arg passthrough (spec §4.5). Unreal's FParse::Value returns the FIRST
 // -Name= occurrence, so an extra that shares a -Name= prefix with a standard
@@ -185,6 +211,65 @@ try {
   const reportDir = join(fakeHost, 'reports');
   mkdirSync(reportDir);
   const argv = ['--uproject', project, '--engine-root', fakeHost, '--report-dir', reportDir];
+  const dest = join(fakeHost, 'first-failure');
+  const user = join(fakeHost, 'isolated user');
+  const crashRoot = join(user, 'Saved/Crashes');
+  const guid = n => 'UECC-Windows-' + String(n).padStart(32, '0') + '_0000';
+  // This dir predates launch, even if its XML later presents this process ID.
+  mkdirSync(join(crashRoot, guid(1)), { recursive: true });
+  writeFileSync(join(binaries, 'UnrealEditor-UEMCP.pdb'), 'fake symbol file');
+  const captureArgs = [...argv, '--report-dir', join(fakeHost, 'captured-report'), '--failure-evidence-dir', dest,
+    '--extra-arg', '-fullcrashdump', '--extra-arg', '-UserDir=' + user];
+  let childPid;
+  const standIn = { run: async (_editor, args, options) => {
+    const script = `
+      const fs = require('node:fs'), path = require('node:path');
+      const [roots, log] = process.argv.slice(1);
+      fs.writeFileSync(log, 'Test Started. Name={Sample} Path={UEMCP.Sample}');
+      for (const [n, pid, kind] of [[1,process.pid,'Crash'],[2,process.pid+1,'Crash'],[3,process.pid,'Ensure'],[4,process.pid,'Crash']]) {
+        const guid = 'UECC-Windows-' + String(n).padStart(32,'0') + '_0000';
+        const dir = path.join(roots, guid);
+        fs.mkdirSync(dir, {recursive:true});
+        fs.writeFileSync(path.join(dir,'CrashContext.runtime-xml'), '<CrashGUID>'+guid+'</CrashGUID><GameName>UE-Fake</GameName><ProcessId>'+pid+'</ProcessId><ExecutableName>UnrealEditor-Cmd</ExecutableName><CrashType>'+kind+'</CrashType><CommandLine>CommandLineRemoved</CommandLine>');
+        const header = Buffer.alloc(32);
+        header.write('MDMP'); header.writeBigUInt64LE(2n, 24);
+        fs.writeFileSync(path.join(dir, 'UEMinidump.dmp'), header);
+      }
+      process.stdout.write('x'.repeat(70000)+'bounded-tail');
+      process.stderr.write('interrupted before index');
+      process.exitCode=17;
+    `;
+    const log = args.find(a => a.startsWith('-abslog=')).slice(8);
+    const result = await createProcessRunner().run(process.execPath, ['-e', script, '--', crashRoot, log], options);
+    childPid = result.pid;
+    return result;
+  } };
+  const failed = await main(captureArgs, { runner: standIn, listEditors: () => [] });
+  const receipt = JSON.parse(readFileSync(join(dest, 'failure.json')));
+  const launch = JSON.parse(readFileSync(join(dest, 'launch.json')));
+  t.assert(failed === 4 && Number.isInteger(childPid) && receipt.process.pid === childPid && receipt.problems.some(p => p.includes('REPORT_MISSING')),
+    'interrupted editor preserves the child identity and original no-index outcome');
+  t.assert(launch.fullCrashDumpRequested && launch.command.args.includes('-fullcrashdump') && launch.command.args.includes('-abslog=' + join(dest, 'editor.log')) &&
+    readFileSync(join(dest, 'editor.log'), 'utf8').includes('UEMCP.Sample'), 'effective launch and editor test-order log survive the interruption');
+  t.assert(receipt.crashes.length === 1 && receipt.crashes[0].guid === guid(4) && receipt.crashes[0].minidump.fullMemoryFlag &&
+    receipt.crashes[0].artifacts.find(a => a.file === 'UEMinidump.dmp')?.sha256.length === 64 &&
+    receipt.pluginArtifacts.length === 2, 'only the fresh fatal crash of the child is retained with artifact identities');
+  t.assert(receipt.streams.stdout.bytes === 65536 && receipt.streams.stdout.omittedCapturedBytes > 0 &&
+    readFileSync(join(dest, 'stdout.tail'), 'utf8').endsWith('bounded-tail') &&
+    readFileSync(join(dest, 'stderr.tail'), 'utf8') === 'interrupted before index', 'both bounded streams and truncation metadata survive');
+  let retried = false;
+  const retryRunner = { run: async () => { retried = true; } };
+  const firstReceipt = readFileSync(join(dest, 'failure.json'));
+  const retry = await main([...captureArgs, '--report-dir', join(fakeHost, 'second-report')], { runner: retryRunner, listEditors: () => [] });
+  t.assert(retry === 2 && !retried && firstReceipt.equals(readFileSync(join(dest, 'failure.json'))), 'a retry cannot overwrite the first receipt');
+  const early = join(fakeHost, 'early');
+  const quitCode = await main([...argv, '--report-dir', join(fakeHost, 'early-report'), '--failure-evidence-dir', early], {
+    runner: { run: async () => ({ status: 'exited', exitCode: 0, pid: childPid }) }, listEditors: () => [],
+  });
+  t.assert(quitCode === 4 && JSON.parse(readFileSync(join(early, 'failure.json'))).crashes.length === 0 && !existsSync(join(early, 'UnrealEditor-UEMCP.pdb')),
+    'early graceful exit preserves missing-index evidence without claiming or copying a crash');
+  t.assert(!JSON.parse(readFileSync(join(early, 'launch.json'))).fullCrashDumpRequested,
+    'passive evidence capture preserves default Unreal dump behavior');
   for (const [status, editorExit, expected] of [['exited', 0, 0], ['exited', 17, 1], ['timed_out', null, 3], ['spawn_failed', null, 2]]) {
     const runner = { run: async () => {
       writeFileSync(join(reportDir, 'index.json'), JSON.stringify(fixture('index.sample.json')));
@@ -274,31 +359,55 @@ try {
     listEditors: () => [], portAvailable: async () => true,
   });
   const replayEvidence = JSON.parse(readFileSync(join(reportDir, 'execution-evidence.json'), 'utf8'));
-  t.assert(replayCode === 4 && !replayLaunched && replayEvidence.problems.some(problem => problem.includes('REPORT_PREEXISTING')), 'required runner rejects recent preexisting passing report before fake process launch');
+  t.assert(replayCode === 4 && !replayLaunched && JSON.stringify(replayEvidence) === JSON.stringify(evidence), 'required runner rejects a preexisting report while preserving its completed receipt');
   t.assert(readFileSync(preexistingPath, 'utf8') === preexistingText, 'required freshness rejection preserves previous report bytes');
   rmSync(preexistingPath);
   let portConflictLaunched = false;
-  const portConflict = await main([...argv, '--test-profile', 'native-smoke'], { runner: { run: async () => { portConflictLaunched = true; return { status: 'exited', exitCode: 0 }; } }, listEditors: () => [], portAvailable: async () => false });
+  const profileArgs = label => [...argv, '--report-dir', join(fakeHost, label), '--test-profile', 'native-smoke'];
+  const failedProfile = join(fakeHost, 'assertion-failed');
+  const assertionDir = join(fakeHost, 'assertion-evidence');
+  const assertionArgs = [...profileArgs('assertion-failed'), '--failure-evidence-dir', assertionDir];
+  const detailedFailure = { tests: [{ ...smoke.tests[0], state: 'Fail',
+    entries: [{ event: { type: 'Error', message: 'Expected fixture owner to survive' } }] }] };
+  const failedAssert = await main(assertionArgs, { listEditors: () => [], portAvailable: async () => true,
+    runner: { run: async () => {
+      writeFileSync(join(failedProfile, 'index.json'), JSON.stringify(detailedFailure));
+      return { status: 'exited', exitCode: 1 };
+    } },
+  });
+  const original = readFileSync(join(failedProfile, 'execution-evidence.json'));
+  const blocked = await main(assertionArgs, { runner: retryRunner, listEditors: () => [] });
+  t.assert(failedAssert === 1 && blocked === 4 && !retried &&
+    original.equals(readFileSync(join(failedProfile, 'execution-evidence.json'))) &&
+    original.equals(readFileSync(join(assertionDir, 'execution-evidence.json'))) &&
+    JSON.parse(original).suites[0].cases[0].errors[0] === 'Expected fixture owner to survive' &&
+    JSON.parse(readFileSync(join(assertionDir, 'index.json'))).tests[0].state === 'Fail',
+  'rejected retry preserves the first failed assertion, profile receipt and private copy of the index');
+  const portConflict = await main(profileArgs('port-conflict'), { runner: { run: async () => { portConflictLaunched = true; return { status: 'exited', exitCode: 0 }; } }, listEditors: () => [], portAvailable: async () => false });
   t.assert(portConflict === 2 && !portConflictLaunched, 'occupied native listener port blocks required launch before process starts');
+  let inspectedPort;
+  const rejectedPort = await main([...profileArgs('private-port'), '--extra-arg', '-UEMCPTcpPort=61763'], {
+    runner: retryRunner, listEditors: () => [], portAvailable: async port => { inspectedPort = port; return false; },
+  });
+  t.assert(rejectedPort === 2 && inspectedPort === 61763 && !retried, 'required native run checks the actual overridden listener port before launch');
   for (const [label, fakeRun, expected] of [
     ['timeout', async () => ({ status: 'timed_out', exitCode: null }), 3],
     ['spawn failure', async () => ({ status: 'spawn_failed', exitCode: null }), 2],
     ['runner throw', async () => { throw new Error('injected runner failure'); }, 2],
-    ['missing report', async () => { rmSync(join(reportDir, 'index.json'), { force: true }); return { status: 'exited', exitCode: 0 }; }, 4],
-    ['invalid report', async () => { writeFileSync(join(reportDir, 'index.json'), '{bad'); return { status: 'exited', exitCode: 0 }; }, 4],
+    ['missing report', async () => ({ status: 'exited', exitCode: 0 }), 4],
+    ['invalid report', async () => { writeFileSync(join(fakeHost, 'invalid report/index.json'), '{bad'); return { status: 'exited', exitCode: 0 }; }, 4],
   ]) {
-    rmSync(join(reportDir, 'index.json'), { force: true });
-    const failureCode = await main([...argv, '--test-profile', 'native-smoke'], { runner: { run: fakeRun }, listEditors: () => [], portAvailable: async () => true });
-    const failure = JSON.parse(readFileSync(join(reportDir, 'execution-evidence.json'), 'utf8'));
+    const failureCode = await main(profileArgs(label), { runner: { run: fakeRun }, listEditors: () => [], portAvailable: async () => true });
+    const failure = JSON.parse(readFileSync(join(fakeHost, label, 'execution-evidence.json'), 'utf8'));
     t.assert(failureCode === expected && failure.exitCode === expected && failure.sourceState.digest && failure.suites[0].state === 'failed' && failure.problems.length > 0, `${label} retains source-bound failure evidence`);
   }
   let launched = false;
-  const enumerationFailure = await main([...argv, '--test-profile', 'native-smoke'], {
+  const enumerationFailure = await main(profileArgs('enumeration-failure'), {
     runner: { run: async () => { launched = true; } },
     listEditors: ({ strict }) => { if (strict) throw new Error('enumeration unavailable'); return []; },
   });
   t.assert(enumerationFailure === 2 && !launched, 'strict enumeration failure prevents launch');
-  const conflict = await main([...argv, '--test-profile', 'native-smoke'], { runner, listEditors: () => [{ uprojectPath: project }] });
+  const conflict = await main(profileArgs('editor-conflict'), { runner, listEditors: () => [{ uprojectPath: project }] });
   t.assert(conflict === 2, 'same-project editor blocks required launch');
 } finally {
   rmSync(fakeHost, { recursive: true, force: true });

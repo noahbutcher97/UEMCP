@@ -14,8 +14,7 @@ import { hostControl } from './material-live-flow.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export function normalEditorArgs(options) {
-  return materialLiveEditorArgs(options).filter(arg => !arg.startsWith('-UEMCPTcpPort='))
-    .map(arg => arg.replace(`RemoteControlHttpServerPort=${options.port},`, ''));
+  return materialLiveEditorArgs({ ...options, port: undefined, tcpPort: undefined });
 }
 export async function openOwnedEditorSession({ repoRoot, outputRoot, engineRoot, ports, label, peers = [] }) {
   requireMaterialLiveAllowlist(engineRoot);

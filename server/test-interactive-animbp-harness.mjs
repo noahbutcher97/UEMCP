@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanupCanonicalScratchRoot, createCanonicalScratchRoot, TestRunner } from './test-helpers.mjs';
+import { withAlwaysSaveOnCompile } from './fixtures/interactive-animbp/slot.mjs';
 
 const t = new TestRunner('interactive AnimBP fixture harness');
 const root = createCanonicalScratchRoot('uemcp-replay-');
@@ -13,6 +14,22 @@ function run(args) {
   return { status: result.status, log: result.stdout + result.stderr };
 }
 try {
+  for (const interruption of ['lost', 'malformed', 'compile']) {
+    let policy = 'OnSuccessOnly';
+    const fixturePolicy = async (operation) => {
+      if (operation === 'restore-save-on-compile') {
+        policy = 'OnSuccessOnly';
+        return policy;
+      }
+      policy = 'Always';
+      if (interruption === 'lost') throw new Error('lost enable reply');
+      return interruption === 'malformed' ? undefined : policy;
+    };
+    await t.assertRejects(() => withAlwaysSaveOnCompile(fixturePolicy, 'slot-test', async () => {
+      throw new Error('compile interrupted');
+    }), interruption === 'compile' ? /compile interrupted/ : interruption === 'lost' ? /lost enable reply/ : /must be of type string/, 'slot propagates ' + interruption);
+    t.assert(policy === 'OnSuccessOnly', 'restores original compile policy after ' + interruption);
+  }
   const session = run(['--experimental-test-module-mocks', '--test', '--test-reporter=tap', join(fixture, 'test-session.mjs')]);
   t.assert(session.status === 0 && /^# pass 4$/m.test(session.log),
     'graceful shutdown, receipt failures and output cap preserve ownership and cleanup', session.log);

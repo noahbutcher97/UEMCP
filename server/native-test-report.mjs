@@ -8,6 +8,12 @@ export class NativeReportError extends Error {
 
 const STATES = new Set(['Success', 'Fail', 'NotRun', 'InProcess']);
 
+export function hasActiveRenderers(renderers) {
+  return Array.isArray(renderers) && renderers.length > 0 && renderers.every(
+    rhi => typeof rhi === 'string' && rhi.trim() && !/^(?:null(?:[\s_-]*rhi)?|none|unknown)$/i.test(rhi.trim()),
+  );
+}
+
 export function parseAutomationReport(json) {
   if (!json || !Array.isArray(json.tests)) {
     throw new NativeReportError('automation report has no tests array', 'REPORT_SCHEMA_UNKNOWN');
@@ -24,7 +30,13 @@ export function parseAutomationReport(json) {
     const skips = (entry.entries ?? [])
       .map(e => e?.event?.message)
       .filter(m => typeof m === 'string' && /^\s*skipped:/i.test(m));
-    return { hasFullPath: typeof entry.fullTestPath === 'string' && entry.fullTestPath.length > 0, name: entry.testDisplayName ?? path, path, state, errors, skips };
+    const devices = Array.isArray(entry.deviceInstance) ? entry.deviceInstance : [];
+    const renderers = devices.map(instance => {
+      if (typeof instance !== 'string' || !instance || !Array.isArray(json.devices)) return null;
+      const matches = json.devices.filter(device => device?.instance === instance);
+      return matches.length === 1 && typeof matches[0].rHI === 'string' ? matches[0].rHI.trim() : null;
+    });
+    return { hasFullPath: typeof entry.fullTestPath === 'string' && entry.fullTestPath.length > 0, name: entry.testDisplayName ?? path, path, state, errors, skips, renderers };
   });
   const passed = tests.filter(x => x.state === 'Success').length;
   const failed = tests.filter(x => x.state === 'Fail').length;
@@ -48,7 +60,7 @@ export function summarizeReport(parsed) {
 }
 
 // Required profiles compare complete paths, never display-name aliases.
-export function reportProblems(parsed, { expectedNames = null, editorResult = null } = {}) {
+export function reportProblems(parsed, { expectedNames = null, editorResult = null, requireRenderer = false } = {}) {
   const problems = [];
   if (editorResult && (editorResult.status !== 'exited' || editorResult.exitCode !== 0)) {
     problems.push(`editor did not exit successfully (${editorResult.status}, ${editorResult.exitCode})`);
@@ -61,6 +73,9 @@ export function reportProblems(parsed, { expectedNames = null, editorResult = nu
     if (test.state !== 'Success') problems.push(`${test.path}: ${test.state}`);
     if (test.errors.length) problems.push(`${test.path}: Error events`);
     if (expectedNames && test.skips.length) problems.push(`${test.path}: labelled skip`);
+    if (requireRenderer && !hasActiveRenderers(test.renderers)) {
+      problems.push(`${test.path}: executing device did not identify an active renderer`);
+    }
     if (expectedNames && !expectedNames.includes(test.path)) problems.push(`unexpected test: ${test.path}`);
   }
   if (expectedNames) {

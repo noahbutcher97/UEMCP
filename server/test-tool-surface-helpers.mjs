@@ -41,6 +41,7 @@ export function collectCoveredWireCommands(toolsData, groups) {
 
   for (const [, defs] of groups) {
     for (const [toolName, def] of Object.entries(defs)) {
+      if (def.ownedPieWireType) covered.add(def.ownedPieWireType);
       if (def.partialRc?.tcpWireType) {
         covered.add(def.partialRc.tcpWireType);
         continue;

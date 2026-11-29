@@ -5,10 +5,8 @@
 // startup from MCPCommandRegistry.cpp, so the registry reaches the handlers in
 // any editor with the plugin loaded.
 //
-// These prove addressing and error handling, not pixels. The runner passes
-// -nullrhi, so FApp::CanEverRender() is false and any capture that gets as far
-// as the renderer returns CAPTURE_UNSUPPORTED. That is asserted rather than
-// worked around; the live smoke is the only proof of pixels.
+// The NullRHI runner exercises addressing, refusal and UObject lifetime. The
+// NonNullRHI cases capture a real toolkit and verify its release on a later frame.
 //
 // Three tests need an open asset editor. UAssetEditorSubsystem::OpenEditorForAsset
 // may refuse under -nullrhi -unattended; those tests record AddInfo and return
@@ -26,11 +24,13 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "HAL/FileManager.h"
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Base64.h"
 #include "Misc/Guid.h"
 
+#include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Editor.h"
 #include "Engine/Blueprint.h"
@@ -40,93 +40,72 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Toolkits/AssetEditorToolkit.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 #include "Widgets/SNullWidget.h"
 
 #include "AssetEditorCapture.h"
 #include "MCPCommandRegistry.h"
+#include "UEMCPFixtureLifetime.h"
 
 namespace UEMCP::AssetEditorCapture::Tests
 {
 	/** Package root for fixture Blueprints. Never saved; unique leaf per call. */
 	static const TCHAR* FixtureRoot = TEXT("/Game/__UEMCPTests");
 
+	enum class ECaptureFixtureStage { Package, Blueprint };
+
 	struct FFixtureAsset
 	{
-		UBlueprint* Blueprint = nullptr;
-		UPackage* Package = nullptr;
-		/** What asset_path receives. */
+		TStrongObjectPtr<UBlueprint> Blueprint;
+		TStrongObjectPtr<UPackage> Package;
 		FString PackagePath;
-	};
+		IAssetEditorInstance* OwnedEditor = nullptr;
+		TWeakPtr<FTabManager> OwnedTabManager;
 
-	/**
-	 * Actor-parented Blueprint in a fresh in-memory package. The object name
-	 * equals the package leaf — see the file header for why that is
-	 * load-bearing.
-	 */
-	FFixtureAsset CreateFixtureAsset()
-	{
-		FFixtureAsset Fixture;
-		const FString Leaf = FString::Printf(TEXT("BP_UEMCPCapture_%s"),
-			*FGuid::NewGuid().ToString(EGuidFormats::Short));
-		Fixture.PackagePath = FString::Printf(TEXT("%s/%s"), FixtureRoot, *Leaf);
-		Fixture.Package = CreatePackage(*Fixture.PackagePath);
-		if (!Fixture.Package)
+		explicit FFixtureAsset(ECaptureFixtureStage Stage = ECaptureFixtureStage::Blueprint)
 		{
-			return Fixture;
+			const FString Leaf = FString::Printf(TEXT("BP_UEMCPCapture_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Short));
+			PackagePath = FString::Printf(TEXT("%s/%s"), FixtureRoot, *Leaf);
+			Package.Reset(CreatePackage(*PackagePath));
+			if (!Package.IsValid() || Stage == ECaptureFixtureStage::Package) return;
+			Blueprint.Reset(FKismetEditorUtilities::CreateBlueprint(AActor::StaticClass(), Package.Get(), FName(*Leaf),
+				BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass()));
+			if (Blueprint.IsValid()) FAssetRegistryModule::AssetCreated(Blueprint.Get());
 		}
-		Fixture.Blueprint = FKismetEditorUtilities::CreateBlueprint(
-			AActor::StaticClass(),
-			Fixture.Package,
-			FName(*Leaf),
-			BPTYPE_Normal,
-			UBlueprint::StaticClass(),
-			UBlueprintGeneratedClass::StaticClass());
-		if (Fixture.Blueprint)
-		{
-			FAssetRegistryModule::AssetCreated(Fixture.Blueprint);
-		}
-		return Fixture;
-	}
 
-	/**
-	 * Best-effort teardown. Isolation comes from the unique package leaf, not
-	 * from collection, so no test asserts the object is gone.
-	 */
-	void DestroyFixtureAsset(FFixtureAsset& Fixture)
-	{
-		if (Fixture.Blueprint)
+		FFixtureAsset(const FFixtureAsset&) = delete;
+		FFixtureAsset& operator=(const FFixtureAsset&) = delete;
+
+		~FFixtureAsset() { Retire(); }
+
+		void Retire()
 		{
-			// OpenEditorForAsset's default EToolkitMode::Standalone opens a real
-			// top-level OS window. Under -nullrhi -unattended that window is
-			// backed by the generic/null platform implementation, and a graceful
-			// close asks it to save its restored (non-maximized) dimensions —
-			// FGenericWindow::GetRestoredDimensions() treats that as fatal on
-			// this platform. CanCaptureSlate() is the same renderer gate the
-			// handler uses, so this only skips the close where the open itself
-			// was never going to be safe either; the fixture package still gets
-			// marked garbage below regardless.
-			if (GEditor && UEMCP::CanCaptureSlate())
+			if (!Package.IsValid()) return;
+			if (Blueprint.IsValid())
 			{
-				if (UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+				if (OwnedEditor && GEditor)
 				{
-					Subsystem->CloseAllEditorsForAsset(Fixture.Blueprint);
+					UAssetEditorSubsystem* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+					if (Editors && Editors->FindEditorsForAsset(Blueprint.Get()).Contains(OwnedEditor) &&
+						OwnedTabManager.HasSameObject(OwnedEditor->GetAssociatedTabManager().Get()))
+					{
+						// A multi-asset toolkit keeps editing its other assets.
+						OwnedEditor->RemoveEditingAsset(Blueprint.Get());
+					}
+					OwnedEditor = nullptr;
+					OwnedTabManager.Reset();
 				}
+				FAssetRegistryModule::AssetDeleted(Blueprint.Get());
+				Blueprint->ClearFlags(RF_Public | RF_Standalone);
 			}
-			FAssetRegistryModule::AssetDeleted(Fixture.Blueprint);
-			Fixture.Blueprint->ClearFlags(RF_Public | RF_Standalone);
-			Fixture.Blueprint->MarkAsGarbage();
-			Fixture.Blueprint = nullptr;
+			UEMCP::Tests::ReleaseFixturePackageFlags(*Package.Get());
+			Blueprint.Reset();
+			Package.Reset();
+			// Slate can still hold a reference until the next tick. Ordinary GC
+			// reclaims the fixture once both the toolkit and external owners let go.
 		}
-		if (Fixture.Package)
-		{
-			Fixture.Package->SetDirtyFlag(false);
-			Fixture.Package->ClearFlags(RF_Public | RF_Standalone);
-			Fixture.Package->MarkAsGarbage();
-			Fixture.Package = nullptr;
-		}
-		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
-	}
+	};
 
 	/** One command through the registry the plugin populates at startup. */
 	TSharedPtr<FJsonObject> Dispatch(const FString& Command, const TSharedPtr<FJsonObject>& Params)
@@ -206,9 +185,9 @@ namespace UEMCP::AssetEditorCapture::Tests
 	 * either failure after the fact. CanCaptureSlate() is the same renderer
 	 * gate the production handler uses for the analogous reason.
 	 */
-	IAssetEditorInstance* OpenFixtureEditor(const FFixtureAsset& Fixture)
+	IAssetEditorInstance* OpenFixtureEditor(FFixtureAsset& Fixture)
 	{
-		if (!GEditor || !Fixture.Blueprint || !UEMCP::CanCaptureSlate())
+		if (!GEditor || !Fixture.Blueprint.IsValid() || !UEMCP::CanCaptureSlate())
 		{
 			return nullptr;
 		}
@@ -217,9 +196,203 @@ namespace UEMCP::AssetEditorCapture::Tests
 		{
 			return nullptr;
 		}
-		Subsystem->OpenEditorForAsset(Fixture.Blueprint);
-		return Subsystem->FindEditorForAsset(Fixture.Blueprint, /*bFocusIfOpen*/ false);
+		if (IAssetEditorInstance* Existing = Subsystem->FindEditorForAsset(Fixture.Blueprint.Get(), false))
+		{
+			return Existing;
+		}
+		if (!Subsystem->OpenEditorForAsset(Fixture.Blueprint.Get())) return nullptr;
+		Fixture.OwnedEditor = Subsystem->FindEditorForAsset(Fixture.Blueprint.Get(), false);
+		if (Fixture.OwnedEditor) Fixture.OwnedTabManager = Fixture.OwnedEditor->GetAssociatedTabManager();
+		return Fixture.OwnedEditor;
 	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCaptureFixtureExternalOwner, "UEMCP.AssetEditorCapture.FixtureExternalOwner",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCaptureFixtureExternalOwner::RunTest(const FString&)
+{
+	using namespace UEMCP::AssetEditorCapture::Tests;
+	FFixtureAsset Fixture;
+	if (!TestNotNull(TEXT("Created capture fixture"), Fixture.Blueprint.Get()))
+	{
+		return false;
+	}
+	TStrongObjectPtr<UBlueprint> Owner(Fixture.Blueprint.Get());
+	TWeakObjectPtr<UBlueprint> Blueprint(Fixture.Blueprint.Get());
+	const FName PackageName = Fixture.Package->GetFName();
+	const FName AssetName = Fixture.Blueprint->GetFName();
+	auto RegistryListsFixture = [PackageName, AssetName]()
+	{
+		TArray<FAssetData> Assets;
+		FAssetRegistryModule::GetRegistry().GetAssetsByPackageName(PackageName, Assets);
+		return Assets.ContainsByPredicate([AssetName](const FAssetData& Asset) { return Asset.AssetName == AssetName; });
+	};
+	TestTrue(TEXT("Registry lists the live fixture Blueprint"), RegistryListsFixture());
+	UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	if (!TestNotNull(TEXT("Asset editor subsystem"), Subsystem))
+	{
+		return false;
+	}
+	if (!UEMCP::CanCaptureSlate())
+	{
+		TestNull(TEXT("Headless fixture declines before opening a toolkit"), OpenFixtureEditor(Fixture));
+	}
+	TestNull(TEXT("Fixture starts without an editor"), Subsystem->FindEditorForAsset(Fixture.Blueprint.Get(), false));
+	TestEqual(TEXT("Capture identifies the unopened fixture"),
+		CodeOf(Dispatch(TEXT("capture_asset_editor"), AssetParams(Fixture.PackagePath))), FString(TEXT("EDITOR_NOT_OPEN")));
+	Fixture.Retire();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Registry no longer lists the retired Blueprint"), RegistryListsFixture());
+	TestTrue(TEXT("External owner keeps unopened Blueprint alive after teardown and GC"), Blueprint.IsValid());
+	Owner.Reset();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Final owner release permits collection of unopened Blueprint"), Blueprint.IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCaptureFixturePartialSetup, "UEMCP.AssetEditorCapture.FixturePartialSetup",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCaptureFixturePartialSetup::RunTest(const FString&)
+{
+	using namespace UEMCP::AssetEditorCapture::Tests;
+	FFixtureAsset Partial(ECaptureFixtureStage::Package);
+	if (!TestNotNull(TEXT("Created the package before Blueprint creation"), Partial.Package.Get())) return false;
+	TStrongObjectPtr<UPackage> Owner(Partial.Package.Get());
+	TWeakObjectPtr<UPackage> Package(Partial.Package.Get());
+	Partial.Retire();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestTrue(TEXT("External owner keeps interrupted fixture package alive"), Package.IsValid());
+	Owner.Reset();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestFalse(TEXT("Final owner release permits collection of partial package"), Package.IsValid());
+	return true;
+}
+
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCaptureFixtureEditorClose, "UEMCP.AssetEditorCapture.FixtureEditorCloseAfterTick",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
+
+void FCaptureFixtureEditorClose::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
+{
+	Names.Add(TEXT("Capture"));
+	Commands.Add(TEXT("Capture"));
+	Names.Add(TEXT("Interrupt"));
+	Commands.Add(TEXT("Interrupt"));
+	Names.Add(TEXT("Borrowed"));
+	Commands.Add(TEXT("Borrowed"));
+}
+
+bool FCaptureFixtureEditorClose::RunTest(const FString& Parameters)
+{
+	using namespace UEMCP::AssetEditorCapture::Tests;
+	if (!TestTrue(TEXT("Rendered capture fixture requires Slate and a renderer"), UEMCP::CanCaptureSlate())) return false;
+	UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	if (!TestNotNull(TEXT("Editor subsystem for toolkit observation"), Subsystem)) return false;
+
+	struct FSession
+	{
+		FFixtureAsset Control;
+		FFixtureAsset Target;
+		TStrongObjectPtr<UBlueprint> Owner{Target.Blueprint.Get()};
+		TWeakObjectPtr<UBlueprint> Observed{Target.Blueprint.Get()};
+		IAssetEditorInstance* ControlEditor = nullptr;
+		IAssetEditorInstance* BorrowedEditor = nullptr;
+		uint64 ClosedFrame = 0;
+		void CloseCallerEditor()
+		{
+			if (BorrowedEditor && Observed.IsValid() && GEditor)
+			{
+				auto* Editors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				if (Editors && Editors->FindEditorsForAsset(Observed.Get()).Contains(BorrowedEditor))
+					BorrowedEditor->RemoveEditingAsset(Observed.Get());
+			}
+			BorrowedEditor = nullptr;
+		}
+		~FSession() { CloseCallerEditor(); }
+	};
+	const auto Session = MakeShared<FSession>();
+	Session->ControlEditor = OpenFixtureEditor(Session->Control);
+	if (!TestNotNull(TEXT("Opened unrelated toolkit"), Session->ControlEditor)) return false;
+	if (Parameters == TEXT("Borrowed"))
+	{
+		if (!TestTrue(TEXT("Caller opened its own editor for the target"), Subsystem->OpenEditorForAsset(Session->Owner.Get()))) return false;
+		Session->BorrowedEditor = Subsystem->FindEditorForAsset(Session->Owner.Get(), false);
+		if (!TestNotNull(TEXT("Caller can observe its target editor"), Session->BorrowedEditor)) return false;
+	}
+	IAssetEditorInstance* TargetEditor = OpenFixtureEditor(Session->Target);
+	if (!TestNotNull(TEXT("Opened target toolkit"), TargetEditor) ||
+		!TestTrue(TEXT("Unrelated toolkit is a distinct instance"), TargetEditor != Session->ControlEditor)) return false;
+	if (Session->BorrowedEditor)
+		TestTrue(TEXT("Fixture reuses the caller's existing target editor"), TargetEditor == Session->BorrowedEditor);
+
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>(
+		[this, Session, Parameters, OpenedFrame = GFrameCounter]()
+		{
+			if (GFrameCounter == OpenedFrame) return false;
+			auto Request = AssetParams(Session->Target.PackagePath);
+			const bool bInterrupted = Parameters == TEXT("Interrupt");
+			if (bInterrupted) Request->SetStringField(TEXT("tab_id"), TEXT("AbsentFixtureTab"));
+			if (Parameters == TEXT("Borrowed"))
+			{
+				TestEqual(TEXT("Borrowed toolkit exposes tabs"),
+					CodeOf(Dispatch(TEXT("list_asset_editor_tabs"), Request)), FString(TEXT("SUCCESS")));
+			}
+			else
+			{
+				const auto Response = Dispatch(TEXT("capture_asset_editor"), Request);
+				if (bInterrupted)
+				{
+					TestEqual(TEXT("Missing tab interrupts capture"), CodeOf(Response), FString(TEXT("TAB_NOT_FOUND")));
+				}
+				else if (TestEqual(TEXT("PNG capture succeeded in target toolkit"), CodeOf(Response), FString(TEXT("SUCCESS"))))
+				{
+					const auto Result = ResultOf(Response);
+					const FString Path = StringFieldOr(Result, TEXT("png_path"));
+					const int64 FileBytes = IFileManager::Get().FileSize(*Path);
+					TestTrue(TEXT("Captured PNG exists in fixture output"), FileBytes > 0);
+					TestEqual(TEXT("Capture byte count agrees with on-disk PNG"), FileBytes, static_cast<int64>(Result->GetNumberField(TEXT("byte_length"))));
+				}
+			}
+			Session->Target.Retire();
+			Session->ClosedFrame = GFrameCounter;
+			return true;
+		}));
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>(
+		[this, Session, Subsystem]()
+		{
+			if (GFrameCounter == Session->ClosedFrame) return false;
+			auto HasUsableTabs = [](const FString& Path)
+			{
+				const auto Response = Dispatch(TEXT("list_asset_editor_tabs"), AssetParams(Path));
+				const TArray<TSharedPtr<FJsonValue>>* Tabs = nullptr;
+				if (CodeOf(Response) != TEXT("SUCCESS") || !ResultOf(Response)->TryGetArrayField(TEXT("tabs"), Tabs)) return false;
+				return Tabs->ContainsByPredicate([](const auto& Entry)
+				{
+					return Entry.IsValid() && !StringFieldOr(Entry->AsObject(), TEXT("tab_id")).IsEmpty();
+				});
+			};
+			TestTrue(TEXT("Unrelated toolkit still lists a usable tab"), HasUsableTabs(Session->Control.PackagePath));
+			if (Session->BorrowedEditor)
+			{
+				TestTrue(TEXT("Caller still owns the borrowed toolkit after fixture retirement and a tick"),
+					Session->Observed.IsValid() &&
+					Subsystem->FindEditorForAsset(Session->Observed.Get(), false) == Session->BorrowedEditor);
+				TestTrue(TEXT("Borrowed toolkit still lists a usable tab"), HasUsableTabs(Session->Target.PackagePath));
+				Session->CloseCallerEditor();
+				Session->ClosedFrame = GFrameCounter;
+				return false;
+			}
+			if (TestTrue(TEXT("Independent owner keeps the retired target alive after editor tick"), Session->Observed.IsValid()))
+			{
+				TestTrue(TEXT("Closed toolkit no longer edits the target"), Subsystem->FindEditorsForAsset(Session->Observed.Get()).IsEmpty());
+			}
+			TestTrue(TEXT("Unrelated toolkit still edits its own asset"),
+				Subsystem->FindEditorForAsset(Session->Control.Blueprint.Get(), false) == Session->ControlEditor);
+			Session->Owner.Reset();
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			TestFalse(TEXT("Closed toolkit released its fixture after the tick"), Session->Observed.IsValid());
+			return true;
+		}));
+	return true;
 }
 
 // =====================================================================================
@@ -267,8 +440,8 @@ bool FUEMCPAssetEditorCaptureEditorNotOpenTest::RunTest(const FString& Parameter
 {
 	using namespace UEMCP::AssetEditorCapture::Tests;
 
-	FFixtureAsset Fixture = CreateFixtureAsset();
-	if (!Fixture.Blueprint)
+	FFixtureAsset Fixture;
+	if (!Fixture.Blueprint.IsValid())
 	{
 		AddError(TEXT("could not create the fixture Blueprint"));
 		return false;
@@ -281,7 +454,6 @@ bool FUEMCPAssetEditorCaptureEditorNotOpenTest::RunTest(const FString& Parameter
 		CodeOf(Dispatch(TEXT("capture_asset_editor"), AssetParams(Fixture.PackagePath))),
 		FString(TEXT("EDITOR_NOT_OPEN")));
 
-	DestroyFixtureAsset(Fixture);
 	return true;
 }
 
@@ -297,8 +469,8 @@ bool FUEMCPAssetEditorCaptureOpenEditorTabsTest::RunTest(const FString& Paramete
 {
 	using namespace UEMCP::AssetEditorCapture::Tests;
 
-	FFixtureAsset Fixture = CreateFixtureAsset();
-	if (!Fixture.Blueprint)
+	FFixtureAsset Fixture;
+	if (!Fixture.Blueprint.IsValid())
 	{
 		AddError(TEXT("could not create the fixture Blueprint"));
 		return false;
@@ -306,7 +478,6 @@ bool FUEMCPAssetEditorCaptureOpenEditorTabsTest::RunTest(const FString& Paramete
 	if (!OpenFixtureEditor(Fixture))
 	{
 		AddInfo(TEXT("skipped: UAssetEditorSubsystem declined to open an asset editor in this configuration"));
-		DestroyFixtureAsset(Fixture);
 		return true;
 	}
 
@@ -323,7 +494,6 @@ bool FUEMCPAssetEditorCaptureOpenEditorTabsTest::RunTest(const FString& Paramete
 	TestEqual(TEXT("capture_asset_editor with an unknown tab_id"),
 		CodeOf(Dispatch(TEXT("capture_asset_editor"), BadTab)), FString(TEXT("TAB_NOT_FOUND")));
 
-	DestroyFixtureAsset(Fixture);
 	return true;
 }
 
@@ -348,8 +518,8 @@ bool FUEMCPAssetEditorCaptureUnsupportedTest::RunTest(const FString& Parameters)
 	}
 	TestFalse(TEXT("CanCaptureSlate is false without a renderer"), UEMCP::CanCaptureSlate());
 
-	FFixtureAsset Fixture = CreateFixtureAsset();
-	if (!Fixture.Blueprint)
+	FFixtureAsset Fixture;
+	if (!Fixture.Blueprint.IsValid())
 	{
 		AddError(TEXT("could not create the fixture Blueprint"));
 		return false;
@@ -358,7 +528,6 @@ bool FUEMCPAssetEditorCaptureUnsupportedTest::RunTest(const FString& Parameters)
 	{
 		// The helper-level path is asserted by CaptureUnsupportedHelper; this handler path stays a labelled skip headless.
 		AddInfo(TEXT("skipped: UAssetEditorSubsystem declined to open an asset editor in this configuration"));
-		DestroyFixtureAsset(Fixture);
 		return true;
 	}
 
@@ -366,7 +535,6 @@ bool FUEMCPAssetEditorCaptureUnsupportedTest::RunTest(const FString& Parameters)
 		CodeOf(Dispatch(TEXT("capture_asset_editor"), AssetParams(Fixture.PackagePath))),
 		FString(TEXT("CAPTURE_UNSUPPORTED")));
 
-	DestroyFixtureAsset(Fixture);
 	return true;
 }
 
@@ -434,8 +602,8 @@ bool FUEMCPAssetEditorCaptureDetailsParamsTest::RunTest(const FString& Parameter
 	TestEqual(TEXT("details_panel_expand_all on an unloadable path"),
 		CodeOf(Dispatch(TEXT("details_panel_expand_all"), MissingAsset)), FString(TEXT("ASSET_NOT_FOUND")));
 
-	FFixtureAsset Fixture = CreateFixtureAsset();
-	if (!Fixture.Blueprint)
+	FFixtureAsset Fixture;
+	if (!Fixture.Blueprint.IsValid())
 	{
 		AddError(TEXT("could not create the fixture Blueprint"));
 		return false;
@@ -445,7 +613,6 @@ bool FUEMCPAssetEditorCaptureDetailsParamsTest::RunTest(const FString& Parameter
 	TestEqual(TEXT("details_panel_expand_all with no editor open"),
 		CodeOf(Dispatch(TEXT("details_panel_expand_all"), ClosedEditor)), FString(TEXT("EDITOR_NOT_OPEN")));
 
-	DestroyFixtureAsset(Fixture);
 	return true;
 }
 
@@ -465,8 +632,8 @@ bool FUEMCPAssetEditorCaptureDetailsTabTest::RunTest(const FString& Parameters)
 {
 	using namespace UEMCP::AssetEditorCapture::Tests;
 
-	FFixtureAsset Fixture = CreateFixtureAsset();
-	if (!Fixture.Blueprint)
+	FFixtureAsset Fixture;
+	if (!Fixture.Blueprint.IsValid())
 	{
 		AddError(TEXT("could not create the fixture Blueprint"));
 		return false;
@@ -474,7 +641,6 @@ bool FUEMCPAssetEditorCaptureDetailsTabTest::RunTest(const FString& Parameters)
 	if (!OpenFixtureEditor(Fixture))
 	{
 		AddInfo(TEXT("skipped: UAssetEditorSubsystem declined to open an asset editor in this configuration"));
-		DestroyFixtureAsset(Fixture);
 		return true;
 	}
 
@@ -523,7 +689,6 @@ bool FUEMCPAssetEditorCaptureDetailsTabTest::RunTest(const FString& Parameters)
 			CodeOf(Dispatch(TEXT("details_panel_scroll"), Scroll)), FString(TEXT("NOT_A_DETAILS_PANEL")));
 	}
 
-	DestroyFixtureAsset(Fixture);
 	return true;
 }
 

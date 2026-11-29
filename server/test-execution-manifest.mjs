@@ -431,7 +431,7 @@ try {
   // complete consumer rotation or letting ambient project state choose cases.
   const server = join(root, 'server');
   mkdirSync(join(server, 'fixtures'), { recursive: true });
-  for (const name of ['run-rotation.mjs', 'execution-manifest.mjs', 'rotation-timeouts.mjs', 'rotation-failure-details.mjs', 'rotation-oracle-freshness.mjs']) {
+  for (const name of ['run-rotation.mjs', 'execution-manifest.mjs', 'native-test-report.mjs', 'rotation-timeouts.mjs', 'rotation-failure-details.mjs', 'rotation-oracle-freshness.mjs']) {
     copyFileSync(new URL(name, import.meta.url), join(server, name));
   }
   writeFileSync(join(server, 'fixtures/test-profiles.json'), JSON.stringify({ schemaVersion: 1, profiles: { control: { runner: 'node', fixturePaths: [], suites: [{ name: 'test-control.mjs', cases: ['outer', 'nested'] }] } } }));
