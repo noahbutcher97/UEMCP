@@ -2425,7 +2425,7 @@ async function testPinBlockOffsetCP1() {
     {
       const cur = new Cursor(Buffer.concat([fn(6), fn(7), int32LE(0), int32LE(0), Buffer.from([1]), Buffer.from([0])]));
       const tag = readPropertyTag(cur, names, opts);
-      runner.assert(tag.type === 'BoolProperty' && tag.size === 0,
+      runner.assert(tag.type === 'BoolProperty' && tag.size === 0 && (tag.flags & 0x10) !== 0,
         'legacy tag: bool property decodes with a zero-size payload');
       runner.assert(cur.tell() === 26, `legacy tag: bool consumes 25 + its in-tag value(1) = 26 (got ${cur.tell()})`);
     }
@@ -2436,6 +2436,48 @@ async function testPinBlockOffsetCP1() {
       runner.assert(readPropertyTag(cur, names, opts).terminator === true,
         'legacy tag: None terminates the stream');
     }
+
+    const types = ['None', 'Members', 'ArrayProperty', 'ObjectProperty', 'Nested', 'StructProperty',
+      'Small', 'Int16Property', 'Uniq', 'SetProperty', 'Pairs', 'MapProperty', 'IntProperty', 'ByteProperty',
+      'UInt64Property', 'Large', 'Many', 'Safe'];
+    const name = text => fn(types.indexOf(text));
+    const payload = (key, type, parameters, body) => Buffer.concat([
+      name(key), name(type), int32LE(body.length), int32LE(0), ...parameters.map(name), Buffer.from([0]), body,
+    ]);
+    const tagged = Buffer.concat([
+      payload('Members', 'ArrayProperty', ['ObjectProperty'], Buffer.concat([int32LE(2), int32LE(3), int32LE(7)])),
+      payload('Nested', 'ArrayProperty', ['StructProperty'], Buffer.concat([int32LE(1), Buffer.alloc(16)])),
+      payload('Small', 'Int16Property', [], Buffer.from([0xe9, 0xff])),
+      payload('Uniq', 'SetProperty', ['Int16Property'], Buffer.concat([int32LE(0), int32LE(2), Buffer.from([0xfe,0xff,0xff,0x7f])])),
+      payload('Pairs', 'MapProperty', ['IntProperty','ObjectProperty'], Buffer.concat([int32LE(0), int32LE(1), int32LE(-9), int32LE(4)])),
+      name('None'),
+    ]);
+    const { properties, terminated } = readTaggedPropertyStream(new Cursor(tagged), tagged.length, types, {
+      ...opts, containerHandlers: buildContainerHandlers(),
+    });
+    runner.assert(terminated && properties.Members.map(ref => ref.packageIndex).join() === '3,7', 'legacy object array preserves ordered package references');
+    runner.assert(properties.Nested.unsupported && properties.Small === -23, 'legacy unknown struct array preserves the following signed short');
+    runner.assert(properties.Uniq.join() === '-2,32767', 'legacy set elements use the signed short wire width');
+    runner.assert(properties.Pairs[0].key === -9 && properties.Pairs[0].value.packageIndex === 4,
+      'legacy map retains distinct key and value types');
+    const enumNames = Buffer.concat([payload('Members','ArrayProperty',['ByteProperty'],
+      Buffer.concat([int32LE(1), name('Small')])), name('None')]);
+    const ambiguous = readTaggedPropertyStream(new Cursor(enumNames), enumNames.length, types,
+      { ...opts, containerHandlers: buildContainerHandlers() });
+    runner.assert(ambiguous.terminated && ambiguous.properties.Members.unsupported,
+      'a legacy enumerated-byte array cannot silently return the first byte of a serialized name');
+    const safe = Buffer.alloc(8);
+    safe.writeBigUInt64LE(BigInt(Number.MAX_SAFE_INTEGER));
+    const unsigned = Buffer.concat([
+      payload('Large','UInt64Property',[],Buffer.alloc(8, 0xff)),
+      payload('Many','ArrayProperty',['UInt64Property'],Buffer.concat([int32LE(1), Buffer.alloc(8, 0xff)])),
+      payload('Safe','UInt64Property',[],safe), name('None'),
+    ]);
+    const integers = readTaggedPropertyStream(new Cursor(unsigned), unsigned.length, types,
+      { ...opts, containerHandlers: buildContainerHandlers() });
+    runner.assert(integers.terminated && integers.properties.Large.unsupported && integers.properties.Many.unsupported
+      && integers.properties.Safe === Number.MAX_SAFE_INTEGER,
+    'out-of-range unsigned scalar and array stay unavailable and preserve the following safe value');
   }
 
   // FText NamedFormat history (type 1). The reader implemented only None (-1)

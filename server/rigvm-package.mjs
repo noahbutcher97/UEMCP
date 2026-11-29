@@ -61,7 +61,8 @@ export function inspectRawRigVM(ctx, { asset_path: assetPath, max_pins: maxPins 
     return entry;
   }
 
-  function pinsOf(nodeRef, node, nodeFields, label) {
+  function pinsOf(nodeRef, node, nodeFields, graphPath) {
+    const label = graphPath + '|' + node.objectName;
     const pins = [], pending = [], seen = new Set();
     function enqueue(list, owner, prefix) {
       for (const ref of refs(list, label + ': Pins', maxPins - pinCount)) {
@@ -77,17 +78,18 @@ export function inspectRawRigVM(ctx, { asset_path: assetPath, max_pins: maxPins 
     enqueue(nodeFields.Pins, nodeRef.packageIndex, node.objectName);
     for (let i = 0; i < pending.length; i++) {
       const { ref, pin, path } = pending[i];
-      const data = properties(pin, label + '.' + path);
+      const pinLabel = graphPath + '|' + path;
+      const data = properties(pin, pinLabel);
       const type = typeof data.CPPType === 'string' ? data.CPPType : '';
       const direction = (typeof data.Direction === 'string' ? data.Direction.split('::').pop() : 'Invalid');
-      if (!type || !directions.has(direction)) issues.add(label + '.' + path + ': unknown pin type or direction');
+      if (!type || !directions.has(direction)) issues.add(pinLabel + ': unknown pin type or direction');
       enqueue(data.SubPins, ref.packageIndex, path);
       // Native getters can build aggregate defaults from subpins, reflected types and traits.
       // An on-disk literal for those cases can differ from the editor's evaluated default.
       const aggregate = data.SubPins?.length > 0 || type.startsWith('TArray<') || data.DefaultValueObject ||
         (data.CPPTypeObject && !['FName', 'FString'].includes(type));
       const literal = data.DefaultValue ?? '';
-      if (aggregate || typeof literal !== 'string') issues.add(label + '.' + path + ': default needs type-specific interpretation');
+      if (aggregate || typeof literal !== 'string') issues.add(pinLabel + ': default needs type-specific interpretation');
       pins.push({ path, type: text(type), direction, default: aggregate || typeof literal !== 'string' ? null : text(literal) });
     }
     if (nodeFields.OrphanedPins !== undefined) issues.add(label + ': orphaned pins omitted');
@@ -115,7 +117,7 @@ export function inspectRawRigVM(ctx, { asset_path: assetPath, max_pins: maxPins 
       if (members.has(node.objectName)) { issues.add(label + ': repeated node membership'); continue; }
       members.add(node.objectName);
       const nodeFields = properties(node, label);
-      const pins = pinsOf(nodeRef, node, nodeFields, label);
+      const pins = pinsOf(nodeRef, node, nodeFields, path);
       for (const pin of pins) endpoints.add(pin.path);
       nodes.push({ name: text(node.objectName), class: text(nodeClass), pins });
       if (nodeFields.ContainedGraph) nested.push([nodeFields.ContainedGraph, nodeRef.packageIndex, label]);

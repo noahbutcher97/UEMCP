@@ -173,6 +173,7 @@ toolsets:
           asset_path: { type: string, required: true, description: "Asset path (/Game/... or relative to project)" }
           verbose:    { type: boolean, required: false, default: false, description: "When false, strips blob tags exceeding 1KB. When true, returns all tags." }
       query_asset_registry:
+        aliases: ["list assets offline", "list saved package paths", "find saved assets in a folder"]
         description: Bulk scan Content/ for assets matching class/path/tag filters. Returns up to `limit` results with objectClassName, tags, package name, export count. Supports pagination via offset/limit.
         params:
           class_name:  { type: string, required: false, description: "Exact match on primary object class (e.g., Blueprint, /Script/Engine.DataTable). Short names supported (e.g., DataTable for /Script/Engine.DataTable)." }

@@ -142,6 +142,16 @@ class Cursor {
     }
     return Number(v);
   }
+  readUInt64AsNumber() {
+    this.ensure(8);
+    const value = this.buf.readBigUInt64LE(this.pos);
+    this.pos += 8;
+    if (value > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`uint64 value ${value} overflows JS safe integer at offset ${this.pos - 8}`);
+    }
+    return Number(value);
+  }
+  readInt16()  { this.ensure(2); const v = this.buf.readInt16LE(this.pos); this.pos += 2; return v; }
   readUInt16() { this.ensure(2); const v = this.buf.readUInt16LE(this.pos); this.pos += 2; return v; }
   readUInt8() { this.ensure(1); const v = this.buf.readUInt8(this.pos); this.pos += 1; return v; }
   readInt8() { this.ensure(1); const v = this.buf.readInt8(this.pos); this.pos += 1; return v; }
@@ -915,21 +925,23 @@ function readLegacyPropertyTag(cur, names, ue4Version) {
   const arrayIndex = cur.readInt32();
 
   const typeParams = [];
+  let flags = 0;
+  const readParam = () => typeParams.push({ name: readFNameAtCursor(cur, names), params: [] });
   if (typeNum === 0) {
     if (type === 'StructProperty') {
-      typeParams.push({ name: readFNameAtCursor(cur, names), params: [] });
+      readParam();
       if (ue4Version >= UE4_STRUCT_GUID_IN_PROPERTY_TAG) cur.skip(16); // StructGuid
     } else if (type === 'BoolProperty') {
-      cur.skip(1);                                                    // BoolVal lives in the TAG
+      if (cur.readUInt8()) flags |= PTAG_BOOL_TRUE;
     } else if (type === 'ByteProperty' || type === 'EnumProperty') {
-      cur.skip(8);                                                    // EnumName
+      readParam(); // EnumName
     } else if (type === 'ArrayProperty') {
-      if (ue4Version >= UE4_ARRAY_PROPERTY_INNER_TAGS) cur.skip(8);   // InnerType
+      if (ue4Version >= UE4_ARRAY_PROPERTY_INNER_TAGS) readParam();
     } else if (type === 'OptionalProperty') {
-      cur.skip(8);                                                    // InnerType
+      readParam();
     } else if (ue4Version >= UE4_PROPERTY_TAG_SET_MAP_SUPPORT) {
-      if (type === 'SetProperty') cur.skip(8);                        // InnerType
-      else if (type === 'MapProperty') cur.skip(16);                  // InnerType + ValueType
+      if (type === 'SetProperty' || type === 'MapProperty') readParam();
+      if (type === 'MapProperty') readParam();
     }
   }
 
@@ -944,7 +956,7 @@ function readLegacyPropertyTag(cur, names, ue4Version) {
     type: type ?? null,
     typeParams,
     size,
-    flags: 0,
+    flags,
     arrayIndex,
     propertyGuid,
     unsupportedExtensions: false,
@@ -993,11 +1005,11 @@ function readScalarPropertyValue(cur, tag, names, opts) {
   switch (type) {
     case 'IntProperty':    return size === 4 ? cur.readInt32() : null;
     case 'Int8Property':   return cur.readInt8();
-    case 'Int16Property':  return cur.readInt32();  // UE serializes int16 as int32-sized slot? safe default
+    case 'Int16Property':  return size === 2 ? cur.readInt16() : null;
     case 'Int64Property':  return cur.readInt64AsNumber();
     case 'UInt16Property': return cur.readUInt16();
     case 'UInt32Property': return cur.readUInt32();
-    case 'UInt64Property': return cur.readInt64AsNumber();
+    case 'UInt64Property': return size === 8 ? cur.readUInt64AsNumber() : null;
     case 'FloatProperty':  return cur.readFloat();
     case 'DoubleProperty': return cur.readDouble();
     case 'BoolProperty':

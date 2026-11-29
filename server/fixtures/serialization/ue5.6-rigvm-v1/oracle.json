@@ -1,0 +1,214 @@
+{
+  "graphs": [
+    {
+      "path": "RigVMModel::",
+      "nodes": [
+        {
+          "name": "Upstream",
+          "pins": [
+            {
+              "path": "Upstream.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Sink",
+          "pins": [
+            {
+              "path": "Sink.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Sink.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "9.5"
+            },
+            {
+              "path": "Sink.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "VectorProbe",
+          "pins": [
+            {
+              "path": "VectorProbe.A",
+              "type": "FVector",
+              "direction": "INPUT",
+              "default": "(X=3.125,Y=0.000000,Z=0.000000)"
+            },
+            {
+              "path": "VectorProbe.A.X",
+              "type": "double",
+              "direction": "INPUT",
+              "default": "3.125"
+            },
+            {
+              "path": "VectorProbe.A.Y",
+              "type": "double",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.A.Z",
+              "type": "double",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.B",
+              "type": "FVector",
+              "direction": "INPUT",
+              "default": "(X=0.000000,Y=0.000000,Z=0.000000)"
+            },
+            {
+              "path": "VectorProbe.B.X",
+              "type": "double",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.B.Y",
+              "type": "double",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.B.Z",
+              "type": "double",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.Result",
+              "type": "FVector",
+              "direction": "OUTPUT",
+              "default": "(X=0.000000,Y=0.000000,Z=0.000000)"
+            },
+            {
+              "path": "VectorProbe.Result.X",
+              "type": "double",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.Result.Y",
+              "type": "double",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "VectorProbe.Result.Z",
+              "type": "double",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Nested",
+          "pins": []
+        }
+      ],
+      "links": [
+        {
+          "source": "Sink.Result",
+          "target": "Upstream.B"
+        }
+      ]
+    },
+    {
+      "path": "RigVMModel::|Nested",
+      "nodes": [
+        {
+          "name": "Entry",
+          "pins": []
+        },
+        {
+          "name": "Return",
+          "pins": []
+        },
+        {
+          "name": "Inner",
+          "pins": [
+            {
+              "path": "Inner.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Inner.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Inner.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Upstream",
+          "pins": [
+            {
+              "path": "Upstream.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "source": "Upstream.Result",
+          "target": "Inner.A"
+        }
+      ]
+    },
+    {
+      "path": "FunctionLibrary::",
+      "nodes": [],
+      "links": []
+    }
+  ],
+  "source_sha256": "4e8e37009b47f7da926760cffb36ab12a105468119b682993de4ad51e3557d2b",
+  "engine": "5.6.1-44394996+++UE5+Release-5.6"
+}

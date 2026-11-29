@@ -21,6 +21,7 @@ export const PROPERTY_READ_REASON_GROUPS = deepFreeze({
   containers: {
     complexElementContainer: 'complex_element_container',
     containerCountUnreasonable: 'container_count_unreasonable',
+    containerPayloadSizeMismatch: 'container_payload_size_mismatch',
     setWithRemovedItems: 'set_with_removed_items',
     mapWithRemovedItems: 'map_with_removed_items',
     mapTypeParamsMissing: 'map_type_params_missing',

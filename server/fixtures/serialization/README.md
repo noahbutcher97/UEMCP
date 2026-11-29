@@ -1,5 +1,7 @@
 # Owned serialization corpus
 
+Run `node server/test-rigvm-package.mjs` to compare four saved Control Rigs against Unreal's observations in each `oracle.json`. The UE 5.3.2 (1009/2) and 5.9 Preview 2 (1018/27) rigs distinguish two nodes called `Upstream` in different models. The 5.6.1 rig (1017/18) adds vector subpins and records the native aggregate defaults, which the reader reports as unavailable. On 5.8.4 (1018/25), two sibling graphs exercise fan-out with repeated local identifiers.
+
 This directory holds immutable UE-authored test packages and independent UE API
 references. Missing packages are failures in `node test-owned-serialization.mjs`.
 Normal tests never regenerate expected data. Synthetic legacy boundary and

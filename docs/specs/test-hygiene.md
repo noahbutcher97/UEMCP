@@ -29,6 +29,10 @@ commit, including its message and any edits made during a merge. Both check
 added text and new paths, including rename destinations. Removed text and
 unchanged context often refer to material already present on the destination.
 
+Before a long qualification run, put the intended changes in the Git index and
+run `git hook run pre-commit`. If a configured name appears in ordinary source,
+confirm its classification with its owner before correcting either local ledger.
+
 For the generated deployment manifest, both hooks compare package and source
 records. They check a changed checksum against the corresponding Git blob or
 the manifest's calculated aggregate. New names and paths go through the normal
