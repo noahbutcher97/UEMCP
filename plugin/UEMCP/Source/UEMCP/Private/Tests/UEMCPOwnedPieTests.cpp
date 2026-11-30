@@ -15,16 +15,28 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedPieQueue, "UEMCP.PIEOwnership.QueuedRepla
 bool FOwnedPieQueue::RunTest(const FString&)
 {
 	if (!TestTrue(TEXT("The owned host has an idle editor"), GEditor && !GEditor->IsPlaySessionInProgress() &&
-		!GEditor->PlayWorld && !GEditor->IsPlayingOnLocalPCSession())) return false;
+		!GEditor->PlayWorld && !GEditor->IsPlayingOnLocalPCSession() && !GEditor->IsPlaySessionRequestQueued())) return false;
 
-	auto Call = [](const TCHAR* Verb, const FString& Id, const FString& Epoch = FString())
+	TWeakObjectPtr<ULevelEditorPlaySettings> TestQueue;
+	ON_SCOPE_EXIT
+	{
+		const auto Queue = GEditor->GetPlaySessionRequest();
+		if (TestQueue.IsValid() && Queue && Queue->EditorPlaySettings.Get() == TestQueue.Get() &&
+			!GEditor->IsPlayingSessionInEditor() && !GEditor->PlayWorld) GEditor->CancelRequestPlaySession();
+	};
+	auto Call = [&TestQueue](const TCHAR* Verb, const FString& Id, const FString& Epoch = FString())
 	{
 		auto Params = MakeShared<FJsonObject>();
 		Params->SetStringField(TEXT("session_id"), Id);
 		if (FCString::Strcmp(Verb, TEXT("start_pie_owned")) == 0) Params->SetStringField(TEXT("mode"), TEXT("new_window"));
 		if (!Epoch.IsEmpty()) Params->SetStringField(TEXT("expected_ownership_epoch"), Epoch);
 		TSharedPtr<FJsonObject> Result;
+		const bool bWasEmpty = !GEditor->IsPlaySessionRequestQueued();
 		UEMCP::FMCPCommandRegistry::Get().Dispatch(Verb, Params, Result);
+		if (bWasEmpty)
+		{
+			if (const auto Queue = GEditor->GetPlaySessionRequest()) TestQueue = Queue->EditorPlaySettings;
+		}
 		return Result;
 	};
 	auto State = [&](const TSharedPtr<FJsonObject>& Reply, const TCHAR* Expected)
@@ -51,13 +63,6 @@ bool FOwnedPieQueue::RunTest(const FString&)
 	Error(Call(TEXT("start_pie_owned"), A, Fresh()), TEXT("PIE_OWNERSHIP_EPOCH_CHANGED"));
 	if (!TestFalse(TEXT("Invalid requests left the real queue empty"), GEditor->IsPlaySessionRequestQueued())) return false;
 
-	TWeakObjectPtr<ULevelEditorPlaySettings> TestQueue;
-	ON_SCOPE_EXIT
-	{
-		const auto Queue = GEditor->GetPlaySessionRequest();
-		if (TestQueue.IsValid() && Queue && Queue->EditorPlaySettings.Get() == TestQueue.Get() &&
-			!GEditor->IsPlayingSessionInEditor() && !GEditor->PlayWorld) GEditor->CancelRequestPlaySession();
-	};
 	auto Started = Call(TEXT("start_pie_owned"), A, Epoch);
 	const auto Own = GEditor->GetPlaySessionRequest();
 	if (!Own) { AddError(TEXT("Editor did not queue the owned request.")); return false; }

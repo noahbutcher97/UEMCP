@@ -211,7 +211,7 @@ export function createLiveSmokeCall({
 
 // These smoke fixtures have single-use UUID asset/actor names. Arm their
 // retirement before sending a request: an editor mutation can outlive its reply.
-export function createSmokeOwnership({ getState, getOwnership, stop, cleanupOptions = {} }) {
+export function createSmokeOwnership({ getOwnership, stop, cleanupOptions = {} }) {
   const sessionId = randomUUID();
   const retirements = [];
   let startAttempted = false;
@@ -224,11 +224,10 @@ export function createSmokeOwnership({ getState, getOwnership, stop, cleanupOpti
 
   async function requireIdlePIE() {
     const ownership = await status();
-    const state = unwrapLiveSmokeResponse('get_pie_session_state', await getState());
-    if (ownership.editor_busy || ownership.owned || state.pie_running !== false || state.active_context_count !== 0
-      || !Array.isArray(state.contexts) || state.contexts.length !== 0) {
+    if (ownership.editor_busy || ownership.owned || ownership.active_context_count !== 0) {
       throw Object.assign(new Error('Live smoke requires idle PIE. Finish the existing play session before running it.'), { code: 'PIE_EDITOR_BUSY' });
     }
+    return ownership;
   }
   return {
     requireIdlePIE,
@@ -236,18 +235,32 @@ export function createSmokeOwnership({ getState, getOwnership, stop, cleanupOpti
       const ownership = await status();
       if (ownership.state !== 'active') throw new Error(`PIE session ${sessionId} is ${ownership.state}.`);
     },
-    async create(label, resource, operation, retire) {
-      await requireIdlePIE();
-      const entry = { label, resource, retire };
+    async create(label, resource, operation, retire, confirmAbsent) {
+      const scope = await requireIdlePIE();
+      const entry = { label, resource, retire, confirmAbsent, scope };
       retirements.push(entry);
       try {
-        return await operation();
+        return await operation(scope);
       } catch (error) {
         if (['BLUEPRINT_EXISTS', 'ACTOR_EXISTS', 'ACTOR_NAME_EXISTS'].includes(error.code ?? error.wireError?.code)) {
           retirements.splice(retirements.indexOf(entry), 1);
         }
         throw error;
       }
+    },
+    async createActor(cm, name, blueprint, location) {
+      const owner = randomUUID();
+      const send = (command, scope, extra = {}) => cm.send('tcp-55558', command, {
+        actor_name: name, owner_id: owner, expected_ownership_epoch: scope.ownership_epoch,
+        world_path: scope.world_path, level_path: scope.level_path, ...extra,
+      }, { skipCache: true });
+      return this.create('delete_actor', name, scope => {
+        if (!scope.world_path || !scope.level_path) throw new Error('The editor must identify the fixture level.');
+        return send('spawn_fixture_actor', scope, { blueprint_name: blueprint, location });
+      }, scope => send('retire_fixture_actor', scope), async scope => {
+        const state = unwrapLiveSmokeResponse('inspect_fixture_actor', await send('inspect_fixture_actor', scope));
+        return state.level_path === scope.level_path && state.absent === true;
+      });
     },
     async startPIE(operation) {
       await requireIdlePIE();
@@ -264,23 +277,31 @@ export function createSmokeOwnership({ getState, getOwnership, stop, cleanupOpti
     async cleanup() {
       try {
         if (startAttempted) {
-          await stopPIEAndWaitForStopped({ ...cleanupOptions, sessionId, ownershipEpoch, stop, getOwnership, getState });
+          await stopPIEAndWaitForStopped({ ...cleanupOptions, sessionId, ownershipEpoch, stop, getOwnership });
           startAttempted = false;
         }
         while (retirements.length) {
-          const { label, retire } = retirements.at(-1);
-          await cleanupWithBackoff(label, async () => {
+          const { label, retire, scope, confirmAbsent } = retirements.at(-1);
+          try {
+            await cleanupWithBackoff(label, async () => {
+              await requireIdlePIE();
+              try { return await retire(scope); }
+              catch (error) {
+                if (label === 'delete_asset_safe' && (error.code ?? error.wireError?.code) === 'ASSET_NOT_FOUND') return { already_absent: true };
+                throw error;
+              }
+            }, cleanupOptions);
+          } catch (error) {
+            if (!confirmAbsent) throw error;
             await requireIdlePIE();
-            try { return await retire(); }
-            catch (error) {
-              if (['ACTOR_NOT_FOUND', 'ASSET_NOT_FOUND'].includes(error.code ?? error.wireError?.code)) return { already_absent: true };
-              throw error;
-            }
-          }, cleanupOptions);
+            if (!await confirmAbsent(scope)) throw error;
+            (cleanupOptions.log ?? console.log)(`CLEAN ${label}: confirmed absent after ${error.message}`);
+          }
           retirements.pop();
         }
       } catch (error) {
-        const pending = retirements.map(({ resource }) => resource).reverse().join(', ');
+        const pending = retirements.map(({ label, resource, scope }) => label === 'delete_actor' && scope.level_path
+          ? resource + ' in ' + scope.level_path : resource).reverse().join(', ');
         throw new Error(`Cleanup of PIE session ${sessionId}: ${error.message}${pending ? '. Pending smoke fixtures: ' + pending : ''}`, { cause: error });
       }
     },
@@ -299,7 +320,7 @@ export async function cleanupWithBackoff(label, fn, {
       log(`CLEAN ${label}: ${JSON.stringify(response)}`);
       return response;
     } catch (err) {
-      if (['PIE_EDITOR_BUSY', 'PIE_OWNERSHIP_EPOCH_CHANGED'].includes(err.code)) throw err;
+      if (['PIE_EDITOR_BUSY', 'PIE_OWNERSHIP_EPOCH_CHANGED', 'FIXTURE_SCOPE_CHANGED', 'ASSET_HAS_DEPENDENCIES'].includes(err.code)) throw err;
       lastError = err;
       log(`CLEAN ${label} retry after ${delay}ms failed: ${err.message}`);
     }
@@ -308,7 +329,7 @@ export async function cleanupWithBackoff(label, fn, {
 }
 
 export async function stopPIEAndWaitForStopped({
-  sessionId, ownershipEpoch, stop, getOwnership, getState, delaysMs = DEFAULT_CLEANUP_DELAYS_MS, log = console.log,
+  sessionId, ownershipEpoch, stop, getOwnership, delaysMs = DEFAULT_CLEANUP_DELAYS_MS, log = console.log,
 }) {
   if (!isPieSessionId(sessionId)) throw new Error('Guarded PIE cleanup requires the session UUID.');
   if (!isPieSessionId(ownershipEpoch)) throw new Error('Guarded PIE cleanup requires the editor ownership epoch.');
@@ -329,10 +350,8 @@ export async function stopPIEAndWaitForStopped({
     let ownership;
     try {
       ownership = readPieOwnership(unwrapLiveSmokeResponse('get_pie_ownership', await getOwnership(sessionId)), sessionId, ownershipEpoch);
-      if (ownership.state === 'released' && !ownership.editor_busy) {
-        const state = unwrapLiveSmokeResponse('get_pie_session_state', await getState());
-        if (state.pie_running === false && state.active_context_count === 0
-          && Array.isArray(state.contexts) && state.contexts.length === 0) return { ownership, state };
+      if (ownership.state === 'released' && !ownership.editor_busy && ownership.active_context_count === 0) {
+        return { ownership, state: { pie_running: false, active_context_count: 0, contexts: [] } };
       }
       lastError = new Error(`PIE session ${sessionId} is ${ownership.state}, editor_busy=${ownership.editor_busy}.`);
     } catch (error) {

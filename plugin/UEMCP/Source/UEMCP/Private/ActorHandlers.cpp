@@ -6,6 +6,7 @@
 #include "HandlerCommon.h"
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
+#include "OwnedPieHandlers.h"
 #include "PropertyHandlerRegistry.h"
 #include "TransformParser.h"
 
@@ -497,7 +498,8 @@ namespace UEMCP
 			BuildSuccessResponse(OutResponse, Result);
 		}
 
-		void HandleSpawnBlueprintActor(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
+		void SpawnBlueprintActor(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse,
+			ULevel* ExpectedLevel = nullptr, FName OwnerTag = NAME_None)
 		{
 			if (!Params.IsValid())
 			{
@@ -557,18 +559,80 @@ namespace UEMCP
 
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.Name = *ActorName;
+			if (ExpectedLevel)
+			{
+				if (World->GetCurrentLevel() != ExpectedLevel)
+				{
+					BuildErrorResponse(OutResponse, TEXT("Fixture level changed during Blueprint load"), TEXT("FIXTURE_SCOPE_CHANGED"));
+					return;
+				}
+				SpawnParams.OverrideLevel = ExpectedLevel;
+				SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Required_ReturnNull;
+			}
 			AActor* NewActor = World->SpawnActor<AActor>(Blueprint->GeneratedClass, SpawnXform, SpawnParams);
 			if (!NewActor)
 			{
 				BuildErrorResponse(OutResponse, TEXT("Failed to spawn blueprint actor"), TEXT("SPAWN_FAILED"));
 				return;
 			}
+			if (!OwnerTag.IsNone()) NewActor->Tags.AddUnique(OwnerTag);
 			// D131 NEW-9b: outliner display label (see HandleSpawnActor for rationale).
 			if (!ActorName.IsEmpty())
 			{
 				NewActor->SetActorLabel(*ActorName);
 			}
 			BuildSuccessResponse(OutResponse, ActorToJsonObject(NewActor));
+		}
+
+		// One game-thread dispatch binds lookup and mutation to the original level.
+		enum class EFixtureActorOp { Spawn, Inspect, Retire };
+		void ScopedFixtureActor(EFixtureActorOp Op, const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& Response)
+		{
+			FString WorldPath, LevelPath, Name, Owner, ExpectedEpoch;
+			FGuid OwnerId;
+			UWorld* World = GetEditorWorld();
+			ULevel* Level = World ? World->GetCurrentLevel() : nullptr;
+			if (!Params || !Params->TryGetStringField(TEXT("world_path"), WorldPath) ||
+				!Params->TryGetStringField(TEXT("level_path"), LevelPath) || !Params->TryGetStringField(TEXT("actor_name"), Name) ||
+				Name.IsEmpty() || !Params->TryGetStringField(TEXT("owner_id"), Owner) ||
+				!FGuid::ParseExact(Owner, EGuidFormats::DigitsWithHyphensLower, OwnerId) || !OwnerId.IsValid())
+			{
+				BuildErrorResponse(Response, TEXT("Expected an exact world, level, actor name and fixture owner UUID"), TEXT("INVALID_FIXTURE_SCOPE"));
+				return;
+			}
+			if (!Params->TryGetStringField(TEXT("expected_ownership_epoch"), ExpectedEpoch) || !IsCurrentPieEpoch(ExpectedEpoch) ||
+				!Level || World->GetPathName() != WorldPath || Level->GetPathName() != LevelPath ||
+				!GEditor || GEditor->IsPlaySessionRequestQueued() || GEditor->IsPlaySessionInProgress() || GEditor->IsPlayingOnLocalPCSession() || GEditor->PlayWorld)
+			{
+				BuildErrorResponse(Response, TEXT("Return to the fixture's original level with PIE stopped"), TEXT("FIXTURE_SCOPE_CHANGED"));
+				return;
+			}
+			const FName Marker(*FString::Printf(TEXT("UEMCPFixture_%s"), *OwnerId.ToString(EGuidFormats::Digits)));
+			AActor* Actor = nullptr;
+			for (AActor* Item : Level->Actors)
+			{
+				if (IsValid(Item) && Item->GetFName() == FName(*Name)) { Actor = Item; break; }
+			}
+			if (Op == EFixtureActorOp::Spawn)
+			{
+				if (Actor) { BuildErrorResponse(Response, TEXT("Actor name is in use"), TEXT("ACTOR_EXISTS")); return; }
+				SpawnBlueprintActor(Params, Response, Level, Marker);
+				return;
+			}
+			if (Actor && !Actor->ActorHasTag(Marker))
+			{
+				BuildErrorResponse(Response, TEXT("Actor belongs to another owner"), TEXT("FIXTURE_SCOPE_CHANGED"));
+				return;
+			}
+			if (Actor && Op == EFixtureActorOp::Retire && !Actor->Destroy())
+			{
+				BuildErrorResponse(Response, TEXT("The fixture actor could not be destroyed"), TEXT("ACTOR_DELETE_FAILED"));
+				return;
+			}
+			auto Data = MakeShared<FJsonObject>();
+			Data->SetBoolField(TEXT("absent"), !Actor || Op == EFixtureActorOp::Retire);
+			Data->SetStringField(TEXT("level_path"), LevelPath);
+			BuildSuccessResponse(Response, Data);
 		}
 
 		void HandleFocusViewport(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
@@ -715,7 +779,10 @@ namespace UEMCP
 		Registry.Register(TEXT("set_actor_transform"),  &HandleSetActorTransform);
 		Registry.Register(TEXT("get_actor_properties"), &HandleGetActorProperties);
 		Registry.Register(TEXT("set_actor_property"),   &HandleSetActorProperty);
-		Registry.Register(TEXT("spawn_blueprint_actor"),&HandleSpawnBlueprintActor);
+		Registry.Register(TEXT("spawn_blueprint_actor"), [](const auto& P, auto& R) { SpawnBlueprintActor(P, R); });
+		Registry.Register(TEXT("spawn_fixture_actor"), [](const auto& P, auto& R) { ScopedFixtureActor(EFixtureActorOp::Spawn, P, R); });
+		Registry.Register(TEXT("inspect_fixture_actor"), [](const auto& P, auto& R) { ScopedFixtureActor(EFixtureActorOp::Inspect, P, R); });
+		Registry.Register(TEXT("retire_fixture_actor"), [](const auto& P, auto& R) { ScopedFixtureActor(EFixtureActorOp::Retire, P, R); });
 		Registry.Register(TEXT("focus_viewport"),       &HandleFocusViewport);
 		Registry.Register(TEXT("take_screenshot"),      &HandleTakeScreenshot);
 	}

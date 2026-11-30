@@ -61,6 +61,7 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
   let retainedMutation;
   let ambiguity;
   let ownershipEpoch;
+  let startedSession;
   let reconciliationAttempted = false;
   let verificationSettled;
 
@@ -149,6 +150,7 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
             || (command === 'stop_pie' && typeof result.requested_stop !== 'boolean')) {
             throw new PieLifecycleError('PIE_INVALID_ENVELOPE', 'Owned PIE mutation acknowledgement is incomplete.');
           }
+          if (command === 'start_pie') startedSession = params.session_id;
         }
         return response.result;
       } catch (error) {
@@ -168,11 +170,12 @@ export function createOwnedPieTransport({ projectContext, connectionManager, ver
         busy = false;
       }
     },
-    async reconcile(reason, deadlineAt, sessionId = ambiguity?.session_id) {
+    async reconcile(reason, deadlineAt, sessionId = ambiguity?.session_id ?? startedSession) {
       if (state === 'closed') throw new PieLifecycleError('PIE_ADAPTER_LOCKED', 'PIE adapter is closed.');
       if (busy) throw new PieLifecycleError('PIE_ADAPTER_BUSY', 'PIE adapter already has an operation in flight.');
       if (reconciliationAttempted) throw new PieLifecycleError('PIE_ADAPTER_LOCKED', 'Reconciliation was already attempted; the owner must handle any pending callback out of band.');
-      if (ambiguity?.session_id && ambiguity.session_id !== sessionId) {
+      const dispatchedSession = ambiguity?.session_id ?? startedSession;
+      if (dispatchedSession && dispatchedSession !== sessionId) {
         throw new PieLifecycleError('INVALID_SESSION_ID', 'Reconciliation must use the dispatched session ID.');
       }
       const epoch = ambiguity?.ownership_epoch ?? ownershipEpoch;

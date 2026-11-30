@@ -11,9 +11,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { executeBlueprintsWriteTool } from './blueprints-write-tcp-tools.mjs';
-import { executeActorsTool } from './actors-tcp-tools.mjs';
 import { executeMenhanceTool } from './menhance-tcp-tools.mjs';
-import { executeM5EditorUtilityTool } from './m5-editor-utility-tools.mjs';
 import {
   createLiveSmokeCall,
   createSmokeOwnership,
@@ -333,7 +331,6 @@ async function authorMovementGraph(timerResult) {
 }
 
 const ownership = createSmokeOwnership({
-  getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
   getOwnership: (session_id) => executeMenhanceTool('get_pie_ownership', { session_id }, cm),
   stop: (session_id, expected_ownership_epoch) => executeMenhanceTool('stop_pie', { session_id, expected_ownership_epoch }, cm),
 });
@@ -345,7 +342,7 @@ try {
     name: bpName,
     parent_class: 'Actor',
     path: '/Game/UEMCP',
-  }, cm)), () => executeM5EditorUtilityTool('delete_asset_safe', { asset_path: bpPath, force: true, permanent: true }, cm));
+  }, cm)), scope => cm.send('tcp-55558', 'delete_unreferenced_asset', { asset_path: bpPath, force: true, permanent: true, expected_ownership_epoch: scope.ownership_epoch }, { skipCache: true }));
 
   await call('add_component:VisualMesh', () => executeBlueprintsWriteTool('add_component', {
     blueprint_name: bpPath,
@@ -401,13 +398,7 @@ try {
     throw new Error(`compile_and_save_blueprint did not compile/save cleanly: ${JSON.stringify(compiled)}`);
   }
 
-  await ownership.create('delete_actor', actorName, () => call('spawn_blueprint_actor', () => executeActorsTool('spawn_blueprint_actor', {
-    blueprint_name: bpPath,
-    name: actorName,
-    location: [0, 0, 120],
-    rotation: [0, 0, 0],
-    scale: [1, 1, 1],
-  }, cm)), () => executeActorsTool('delete_actor', { name: actorName }, cm));
+  await ownership.createActor(cm, actorName, bpPath, [0, 0, 120]);
 
   await ownership.startPIE((session_id, expected_ownership_epoch) => call('start_pie', () => executeMenhanceTool('start_pie', { mode: 'viewport', session_id, expected_ownership_epoch }, cm)));
 

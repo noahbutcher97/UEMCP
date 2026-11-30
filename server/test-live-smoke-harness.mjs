@@ -122,7 +122,7 @@ runner.assert(
   const id = '370e489b-c4f7-4061-9353-54a815433e7d';
   const stops = [];
   const reply = (state, busy) => ({ status: 'success', result: {
-    session_id: id, ownership_epoch: epoch, state, owned: busy, editor_busy: busy, requested_stop: true,
+    session_id: id, ownership_epoch: epoch, state, owned: busy, editor_busy: busy, requested_stop: true, active_context_count: busy ? 1 : 0,
   } });
   const result = await stopPIEAndWaitForStopped({
     sessionId: id, ownershipEpoch: epoch,
@@ -174,6 +174,7 @@ runner.assert(Object.keys(noPIESelector).length === 0, 'PIE selector is empty wi
   const envelope = result => ({ status: 'success', result });
   const ownershipStatus = id => ({
     session_id: id, ownership_epoch: epoch, owned: active === id, editor_busy: !!active,
+    active_context_count: active ? 1 : 0,
     state: active === id ? 'active' : active ? 'foreign' : retired.has(id) ? 'released' : 'absent',
   });
   const stoppedTokens = [];
@@ -268,6 +269,37 @@ runner.assert(Object.keys(noPIESelector).length === 0, 'PIE selector is empty wi
 
 // Use the same public executor and real ConnectionManager as the three live CLIs.
 {
+  const original = '/Game/Maps/First.First';
+  let worldPath = original;
+  let present = false;
+  let blueprint = true;
+  let marker;
+  const query = async id => ({ status: 'success', result: {
+    session_id: id, ownership_epoch: epoch, state: 'absent', owned: false, editor_busy: false,
+    active_context_count: 0, world_path: worldPath, level_path: worldPath + ':PersistentLevel',
+  } });
+  const ownership = createSmokeOwnership({ getOwnership: query, cleanupOptions: { delaysMs: [0], log() {} } });
+  const cm = { async send(_port, command, scope) {
+    if (scope.world_path !== worldPath || scope.level_path !== worldPath + ':PersistentLevel' ||
+        scope.expected_ownership_epoch !== epoch) throw Object.assign(new Error('map changed'), { code: 'FIXTURE_SCOPE_CHANGED' });
+    if (command === 'spawn_fixture_actor') { marker = scope.owner_id; present = true; return { status: 'success', result: {} }; }
+    if (scope.owner_id !== marker) throw new Error('wrong actor owner');
+    if (command === 'retire_fixture_actor') { present = false; throw new Error('retirement reply lost'); }
+    if (command !== 'inspect_fixture_actor') throw new Error('unexpected wire command');
+    return { status: 'success', result: { level_path: scope.level_path, absent: !present } };
+  } };
+  await ownership.create('delete_asset_safe', '/Game/Smoke', async () => {}, async () => { blueprint = false; });
+  await ownership.createActor(cm, 'ScopedActor', '/Game/Smoke', [0, 0, 120]);
+  worldPath = '/Game/Maps/Second.Second';
+  await runner.assertRejects(() => ownership.cleanup(), /ScopedActor in .*First.*\/Game\/Smoke/,
+    'map change keeps the actor and dependent Blueprint pending under their original identities');
+  runner.assert(present && blueprint, 'cleanup in the wrong map preserves both original fixtures');
+  worldPath = original;
+  await ownership.cleanup();
+  runner.assert(!present && !blueprint, 'same-level independent absence proof recovers a dropped retire reply');
+}
+
+{
   loadLiveSmokeTools();
   const f = await fixture();
   const call = (name, params) => executeMenhanceTool(name, params, f.cm);
@@ -288,13 +320,14 @@ runner.assert(Object.keys(noPIESelector).length === 0, 'PIE selector is empty wi
   await runner.assertRejects(() => wire.cleanup(), /foreign.*OwnedSmoke/, 'normal public dispatch protects replacement and names the retained asset');
   const sent = f.fake.lastCall('start_pie_owned').params;
   const stop = f.fake.lastCall('stop_pie_owned').params;
-  runner.assert(!deleted && stop.session_id === sent.session_id && stop.expected_ownership_epoch === sent.expected_ownership_epoch,
+  runner.assert(!deleted && stop.session_id === sent.session_id && sent.expected_ownership_epoch === epoch && stop.expected_ownership_epoch === epoch,
     'real smoke dispatch uses matching IDs and epochs on guarded wire verbs');
   runner.assert(!f.fake.callsFor('stop_pie').length && !f.fake.callsFor('start_pie').length,
     'public smoke dispatcher sends zero unguarded commands');
   f.restartEditor();
   await runner.assertRejects(() => wire.cleanup(), /epoch.*OwnedSmoke/i, 'retains named fixture when the editor ownership ledger changes');
-  runner.assert(!deleted, 'new editor instance does not authorize deleting earlier smoke assets');
+  runner.assert(!deleted && (await call('get_pie_ownership', { session_id: sent.session_id })).result.state === 'absent',
+    'new editor instance retains earlier assets and never adds the old token to its ledger');
 }
 
 process.exit(runner.summary());

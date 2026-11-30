@@ -292,4 +292,11 @@ await check('verification deadline error object is preserved', async () => {
   await assert.rejects(f.adapter.verifyOwnedHost(oracle, Date.now() + 1000), error => error === original);
   assert.equal(f.adapter.state, 'locked');
 });
+
+await check('successful start requires a session-scoped reconciliation proof', async () => {
+  const f = await fixture({ reconcile: async () => ({ owned: true, stopped: true, pendingOperationsDrained: true }) });
+  await call(f, 'start_pie');
+  await assert.rejects(f.adapter.reconcile(new Error('interrupted'), Date.now() + 1000), { code: 'PIE_RECONCILIATION_UNVERIFIED' });
+});
+
 process.exitCode = t.summary();

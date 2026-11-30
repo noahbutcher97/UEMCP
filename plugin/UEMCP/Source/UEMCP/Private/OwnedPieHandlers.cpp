@@ -4,6 +4,9 @@
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
 #include "LevelEditor.h"
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
@@ -95,6 +98,15 @@ namespace UEMCP
 			Data->SetStringField(TEXT("state"), State);
 			Data->SetBoolField(TEXT("owned"), bOwned);
 			Data->SetBoolField(TEXT("editor_busy"), Session != ESession::Idle);
+			int32 ContextCount = 0;
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+				if (Context.WorldType == EWorldType::PIE && Context.World()) ++ContextCount;
+			Data->SetNumberField(TEXT("active_context_count"), ContextCount);
+			if (UWorld* World = GEditor->GetEditorWorldContext().World())
+			{
+				Data->SetStringField(TEXT("world_path"), World->GetPathName());
+				if (ULevel* Level = World->GetCurrentLevel()) Data->SetStringField(TEXT("level_path"), Level->GetPathName());
+			}
 			if (bOwned) Data->SetStringField(TEXT("mode"), Owned->Mode);
 			return Data;
 		}
@@ -243,6 +255,11 @@ namespace UEMCP
 			FGuid Id;
 			if (ReadId(Params, Id, Response) && CheckEpoch(Params, Id, Response)) BuildSuccessResponse(Response, Status(Id, Observe()));
 		}
+	}
+
+	bool IsCurrentPieEpoch(const FString& Expected)
+	{
+		return Epoch.IsValid() && Expected == Epoch.ToString(EGuidFormats::DigitsWithHyphensLower);
 	}
 
 	void RegisterOwnedPieHandlers(FMCPCommandRegistry& Registry)

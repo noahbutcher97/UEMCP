@@ -44,7 +44,7 @@ export async function fixture(options = {}) {
   function ownership(id) {
     const owned = activeId === id && id !== undefined;
     const state = owned ? 'active' : activeId ? 'foreign' : retired.has(id) ? 'released' : 'absent';
-    return { session_id: id, ownership_epoch: epoch, state, owned, editor_busy: !!activeId };
+    return { session_id: id, ownership_epoch: epoch, state, owned, editor_busy: !!activeId, active_context_count: activeId ? 1 : 0 };
   }
   fake.on('get_pie_session_state', () => success(activeId ? running : stopped));
   fake.on('get_pie_ownership', (_port, _type, { session_id }) => success(ownership(session_id)));

@@ -3,6 +3,7 @@
 
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
+#include "OwnedPieHandlers.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -657,7 +658,7 @@ namespace UEMCP
 		// Every successful delete (soft or hard) is logged via LogUEMCPSecurity for
 		// audit trail.
 
-		void HandleDeleteAssetSafe(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
+		void DeleteAssetSafe(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse, bool bRequireUnreferenced)
 		{
 			if (!Params.IsValid())
 			{
@@ -672,6 +673,14 @@ namespace UEMCP
 			}
 
 			bool bForce        = false;
+			FString ExpectedEpoch;
+			if (bRequireUnreferenced && (!Params->TryGetStringField(TEXT("expected_ownership_epoch"), ExpectedEpoch) ||
+				!IsCurrentPieEpoch(ExpectedEpoch) || !GEditor || GEditor->IsPlaySessionRequestQueued() ||
+				GEditor->IsPlaySessionInProgress() || GEditor->IsPlayingOnLocalPCSession() || GEditor->PlayWorld))
+			{
+				BuildErrorResponse(OutResponse, TEXT("Fixture cleanup requires the original idle editor"), TEXT("FIXTURE_SCOPE_CHANGED"));
+				return;
+			}
 			bool bPermanent    = false;
 			bool bMoveToTrash  = true;  // Default: soft-delete to /Game/_Deleted/
 			Params->TryGetBoolField(TEXT("force"),         bForce);
@@ -702,7 +711,7 @@ namespace UEMCP
 			TArray<FName> Referencers;
 			AssetRegistry.GetReferencers(FName(*PackageName), Referencers);
 
-			if (Referencers.Num() > 0 && !bForce)
+			if (Referencers.Num() > 0 && (!bForce || bRequireUnreferenced))
 			{
 				TArray<TSharedPtr<FJsonValue>> RefArr;
 				for (FName R : Referencers)
@@ -811,6 +820,7 @@ namespace UEMCP
 		Registry.Register(TEXT("save_asset"),                   &HandleSaveAsset);
 		Registry.Register(TEXT("duplicate_asset"),              &HandleDuplicateAsset);
 		Registry.Register(TEXT("rename_asset"),                 &HandleRenameAsset);
-		Registry.Register(TEXT("delete_asset_safe"),            &HandleDeleteAssetSafe);
+		Registry.Register(TEXT("delete_asset_safe"), [](const auto& P, auto& R) { DeleteAssetSafe(P, R, false); });
+		Registry.Register(TEXT("delete_unreferenced_asset"), [](const auto& P, auto& R) { DeleteAssetSafe(P, R, true); });
 	}
 }
