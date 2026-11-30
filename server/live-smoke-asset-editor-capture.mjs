@@ -25,9 +25,9 @@ import { statSync } from 'node:fs';
 import { executeMenhanceTool } from './menhance-tcp-tools.mjs';
 import {
   createLiveSmokeCall,
+  createSmokeOwnership,
   prepareLiveSmoke,
   sleep,
-  stopPIEAndWaitForStopped,
   unwrapLiveSmokeResponse,
 } from './live-smoke-harness.mjs';
 
@@ -46,6 +46,11 @@ const { cm } = smoke;
 // `execute` option. Wrap it so call sites still read as call(name, args).
 const rawCall = createLiveSmokeCall({ unwrap: unwrapLiveSmokeResponse });
 const call = (name, args) => rawCall(name, () => executeMenhanceTool(name, args, cm));
+const ownership = createSmokeOwnership({
+  getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
+  getOwnership: (session_id) => executeMenhanceTool('get_pie_ownership', { session_id }, cm),
+  stop: (session_id, expected_ownership_epoch) => executeMenhanceTool('stop_pie', { session_id, expected_ownership_epoch }, cm),
+});
 
 /** Size on disk, or -1 when the file is not there. A path with no bytes behind
  *  it is the failure this smoke exists to catch. */
@@ -69,6 +74,7 @@ function reportCapture(label, result) {
 const failures = [];
 
 try {
+  await ownership.requireIdlePIE();
   // ── 1. tabs ────────────────────────────────────────────────
   const tabs = await call('list_asset_editor_tabs', { asset_path: assetPath });
   console.log(`[tabs] ${tabs.editor_class} for ${tabs.asset_path}`);
@@ -133,18 +139,16 @@ try {
   // ── 4. PIE in its own window ───────────────────────────────
   // new_window is the case get_viewport_screenshot cannot see: it keeps
   // returning the level-editor viewport while the game runs elsewhere.
-  await call('start_pie', { mode: 'new_window' });
-  console.log('[pie] started in a new window; waiting for the first frames');
-  await sleep(5000);
   try {
+    await ownership.startPIE((session_id, expected_ownership_epoch) => call('start_pie', { mode: 'new_window', session_id, expected_ownership_epoch }));
+    console.log('[pie] started in a new window; waiting for the first frames');
+    await sleep(5000);
+    await ownership.requireOwnedPIE();
     const pieCapture = await call('capture_pie_viewport', {});
+    await ownership.requireOwnedPIE();
     reportCapture('capture-pie', pieCapture);
   } finally {
-    await stopPIEAndWaitForStopped({
-      stop: () => executeMenhanceTool('stop_pie', {}, cm),
-      getState: () => executeMenhanceTool('get_pie_session_state', {}, cm),
-    });
-    console.log('[pie] stopped');
+    await ownership.cleanup();
   }
 } catch (err) {
   failures.push(`${err.code || 'ERROR'}: ${err.message}`);

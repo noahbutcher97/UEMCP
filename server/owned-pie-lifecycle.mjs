@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isRejectedOwnedPieStart } from './pie-ownership.mjs';
 import { PieLifecycleError, remainingMs } from './owned-pie-transport.mjs';
 
 function requireValue(condition, message) {
@@ -61,16 +63,21 @@ export async function runOwnedPieLifecycle({ adapter, oracle, timeoutMs = 30000,
   }
   const deadlineAt = Date.now() + timeoutMs;
   const events = [];
-  let needsCleanup = false;
-  let observedRunning = false;
+  let sessionId;
+  let ownershipEpoch;
   const call = (command, params = {}, deadline = deadlineAt) => adapter.call(command, params, { deadlineAt: deadline });
   const actorParams = { actor_ref: { name: oracle.name }, properties: ['CustomTimeDilation'] };
   async function poll(running, deadline = deadlineAt) {
     while (true) {
       remainingMs(deadline);
       const session = await call('get_pie_session_state', {}, deadline);
-      if (running && session.pie_running === true && session.active_context_count > 0) return runtimeWorld(session, oracle);
-      if (!running && stopped(session)) return session;
+      const status = await call('get_pie_ownership', { session_id: sessionId }, deadline);
+      if (status.state === 'foreign') throw new PieLifecycleError('PIE_SESSION_CONFLICT', 'A different PIE session is present.');
+      if (running && status.state === 'active' && session.pie_running === true && session.active_context_count > 0) {
+        return runtimeWorld(session, oracle);
+      }
+      if (running && !status.owned) throw new PieLifecycleError('PIE_SESSION_RELEASED', 'The owned PIE session ended before observation.');
+      if (!running && status.state === 'released' && !status.editor_busy && stopped(session)) return session;
       await delay(Math.min(pollMs, remainingMs(deadline)));
     }
   }
@@ -78,40 +85,61 @@ export async function runOwnedPieLifecycle({ adapter, oracle, timeoutMs = 30000,
     await adapter.verifyOwnedHost(oracle, deadlineAt);
     requireValue(stopped(await call('get_pie_session_state')), 'PIE must initially be stopped.');
     for (let cycle = 1; cycle <= 2; cycle++) {
+      const id = randomUUID();
+      const initial = await call('get_pie_ownership', { session_id: id });
+      requireValue(initial.state === 'absent' && !initial.editor_busy, 'Owned PIE capability and idle editor required.');
       await expectCode(() => call('get_pie_actor_state', actorParams), 'PIE_NOT_RUNNING');
-      needsCleanup = true;
-      observedRunning = false;
-      const start = await call('start_pie', { mode: 'viewport' });
+      sessionId = id;
+      ownershipEpoch = initial.ownership_epoch;
+      let start;
+      try {
+        start = await call('start_pie', { mode: 'viewport', session_id: id, expected_ownership_epoch: ownershipEpoch });
+      } catch (error) {
+        if (isRejectedOwnedPieStart(error)) sessionId = undefined;
+        throw error;
+      }
       requireValue(start.requested === true && start.mode === 'viewport', 'Start request was not acknowledged.');
       const world = await poll(true);
-      observedRunning = true;
-      await expectCode(() => call('start_pie', { mode: 'viewport' }), 'ALREADY_RUNNING');
+      const repeated = await call('start_pie', { mode: 'viewport', session_id: id, expected_ownership_epoch: ownershipEpoch });
+      requireValue(repeated.state === 'active' && repeated.requested === false, 'Repeated guarded start must observe the same active session.');
       const params = { ...actorParams, pie_instance: world.pie_instance };
       const actor = await call('get_pie_actor_state', params);
       assertPieActor(actor, oracle, world);
       await expectCode(() => call('get_pie_actor_state', { pie_instance: world.pie_instance, actor_ref: { name: oracle.missingActorName } }), 'ACTOR_NOT_FOUND');
-      const stop = await call('stop_pie');
-      requireValue(stop.was_running === true && stop.requested_stop === true, 'Stop request was not acknowledged.');
+      const stop = await call('stop_pie', { session_id: id, expected_ownership_epoch: ownershipEpoch });
+      if (stop.state === 'foreign') throw new PieLifecycleError('PIE_SESSION_CONFLICT', 'Another PIE session replaced the owned session before stop.');
+      requireValue(stop.requested_stop === true && (stop.state === 'stopping' || stop.state === 'released'), 'Expected to stop the owned running session.');
       await poll(false);
-      needsCleanup = false;
+      sessionId = undefined;
       await expectCode(() => call('get_pie_actor_state', actorParams), 'PIE_NOT_RUNNING');
-      events.push({ cycle, world, actor, stopped: true });
+      events.push({ cycle, session_id: id, ownership_epoch: ownershipEpoch, world, actor, stopped: true });
     }
     return { status: 'passed', cycles: events, nativeQualification: 'caller-supplied-host' };
   } catch (error) {
-    if (needsCleanup || adapter.state === 'locked') {
+    if (['PIE_OWNERSHIP_EPOCH_CHANGED', 'PIE_SESSION_CONFLICT'].includes(error.code)) {
+      error.cleanup = { stopped: false, reconciliationCode: error.code, foreignSessionPreserved: true };
+      error.events = events;
+      throw error;
+    }
+    if (sessionId || adapter.state === 'locked') {
       const cleanupDeadline = Date.now() + cleanupTimeoutMs;
       let reconciliationAttempted = false;
       try {
-        if (adapter.state === 'open' && observedRunning) {
-          await call('stop_pie', {}, cleanupDeadline);
+        if (adapter.state === 'open' && sessionId) {
+          const stop = await call('stop_pie', { session_id: sessionId, expected_ownership_epoch: ownershipEpoch }, cleanupDeadline);
+          if (stop.state === 'foreign') throw new PieLifecycleError('PIE_SESSION_CONFLICT', 'A different PIE session is present.');
           await poll(false, cleanupDeadline);
         } else {
           reconciliationAttempted = true;
-          await adapter.reconcile(error, cleanupDeadline);
+          await adapter.reconcile(error, cleanupDeadline, sessionId);
         }
         error.cleanup = { stopped: true };
       } catch (cleanupError) {
+        if (['PIE_SESSION_CONFLICT', 'PIE_OWNERSHIP_EPOCH_CHANGED'].includes(cleanupError.code)) {
+          error.cleanup = { stopped: false, reconciliationCode: cleanupError.code, foreignSessionPreserved: true };
+          error.events = events;
+          throw error;
+        }
         // Never overlap reconciliation callbacks: timeout does not cancel them.
         if (reconciliationAttempted) {
           error.cleanup = { stopped: false, reconciliationCode: cleanupError.code };
@@ -119,7 +147,7 @@ export async function runOwnedPieLifecycle({ adapter, oracle, timeoutMs = 30000,
           throw error;
         }
         try {
-          await adapter.reconcile(error, Date.now() + cleanupTimeoutMs);
+          await adapter.reconcile(error, Date.now() + cleanupTimeoutMs, sessionId);
           error.cleanup = { stopped: true, reconciled: true };
         } catch (reconcileError) {
           error.cleanup = { stopped: false, code: cleanupError.code, reconciliationCode: reconcileError.code };

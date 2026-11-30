@@ -34,5 +34,15 @@ t.assert(!read('A', 'B', {}, { ...opts, summary: { ...summary,
   customVersions: [{ key: summary.customVersions[0].key, version: 99 }] } }).terminated,
   'a new RigVM custom version requires qualification even when the package version matches');
 t.assert(!read('A', 'B', {}, { ...opts, summary: { ...summary, packageFlags: 0x200 } }).terminated, 'cooked package refuses editor graph interpretation');
+for (const version of [1, 2, 25]) {
+  const legacy = { fileVersionUE5: 1009, customVersions: [{ key: summary.customVersions[0].key, version }] };
+  t.assert(read('A', 'B', {}, { ...opts, summary: legacy }).terminated === (version === 2),
+    'legacy package selects only the verified RigVM version pair (1009, ' + version + ')');
+}
+for (const version of [16, 18, 25, 27]) {
+  const legacy = { fileVersionUE5: 1017, customVersions: [{ key: summary.customVersions[0].key, version }] };
+  t.assert(read('A', 'B', {}, { ...opts, summary: legacy }).terminated === (version === 18),
+    'UE 5.6 package selects only the verified RigVM version pair (1017, ' + version + ')');
+}
 t.assert(!read('A', 'B', {}, { ...opts, resolve: () => ({ packagePath: '/Script/Other.RigVMLink' }) }).properties.SourcePinPath, 'equal short class names remain independent');
 process.exitCode = t.summary() === 0 ? 0 : 1;

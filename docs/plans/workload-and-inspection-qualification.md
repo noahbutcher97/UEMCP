@@ -16,6 +16,8 @@ All four spacing runs used saved positions of 0, 10 and 50 cm. One of three star
 
 ## Caller, type and source coverage
 
+The table records the November 27 qualification. The [subsequent fixture and reader results](fixture-lifetime-results.md) cover additional saved RigVM layouts.
+
 | Operation and owner | Caller, source and exercised format | Expected and observed behavior |
 |---|---|---|
 | Workload discovery and dispatch, Units 11–13 | MCP discovery, description, direct tools, routed calls, CLI list/run/start/result, legacy spacing CLI, native commandlet and worker | The attached project's definition provided the argument and result schemas. Project A exposed its compiled extension and adjacent project B refused it. An unavailable handler version produced a diagnostic. Equivalent retries recovered one execution. |

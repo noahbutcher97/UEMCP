@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { parsePropertyReadBuffer } from './offline-core.mjs';
 import { executeOfflineTool } from './offline-tools.mjs';
+import { readPackageInspection } from './raw-package-inspection.mjs';
 import { inspectRawRigVM } from './rigvm-package.mjs';
 import { Cursor, readPropertyTag } from './uasset-parser.mjs';
 import { TestRunner } from './test-helpers.mjs';
@@ -10,16 +11,38 @@ import { TestRunner } from './test-helpers.mjs';
 const t = new TestRunner('Raw package RigVM model and generic export inspection');
 const fixture = new URL('./fixtures/serialization/ue5.9-rigvm-v1/', import.meta.url);
 const bytes = await readFile(new URL('Content/RigChecks/CR_SavedRig.uasset', fixture));
-const expected = JSON.parse(await readFile(new URL('oracle.json', fixture), 'utf8'));
 const args = { asset_path: '/Game/RigChecks/CR_SavedRig' };
 const ctx = parsePropertyReadBuffer(bytes);
-const actual = inspectRawRigVM(ctx, args);
-const normalized = actual.graphs.map(({path, nodes, links}) => ({
-  path, nodes: nodes.map(({name, pins}) => ({name, pins: pins.map(p => ({...p, direction: p.direction.toUpperCase()}))})), links,
-}));
-t.assert(createHash('sha256').update(bytes).digest('hex') === expected.source_sha256, 'saved fixture matches editor oracle digest');
-t.assert(actual.complete && !actual.issues.length, 'raw rig is complete');
-t.assert(JSON.stringify(normalized) === JSON.stringify(expected.graphs), 'root, library, nested graph and duplicate local node names match independent Unreal observations');
+const byPinPath = (a, b) => a.path.localeCompare(b.path, 'en');
+await t.assertRejects(() => readPackageInspection(fileURLToPath(fixture), {
+  asset_path: '/Game/RigChecks/CR_Mistyped', kind: 'rigvm',
+}), /query_asset_registry with path_prefix "\/Game\/RigChecks"/, 'missing package names lead to an offline folder lookup');
+for (const [minor, assetPath] of [
+  ['5.3', args.asset_path], ['5.6', '/Game/RigChecks56/CR_Legacy56'],
+  ['5.8', '/Game/ReviewFanout/CR_FanoutScopes'], ['5.9', args.asset_path],
+]) {
+  const root = new URL('./fixtures/serialization/ue' + minor + '-rigvm-v1/', import.meta.url);
+  const expected = JSON.parse(await readFile(new URL('oracle.json', root), 'utf8'));
+  const actual = await readPackageInspection(fileURLToPath(root), { asset_path: assetPath, kind: 'rigvm' });
+  const normalized = actual.graphs.map(({path, nodes, links}) => ({
+    path, nodes: nodes.map(({name, pins}) => ({name, pins: pins.map(p => ({...p, direction: p.direction.toUpperCase()})).sort(byPinPath)})), links,
+  }));
+  t.assert(actual.source_sha256 === expected.source_sha256 && actual.origin === 'raw_package', minor + ' package matches the native oracle digest');
+  const expectedIssues = [];
+  for (const graph of expected.graphs) {
+    for (const node of graph.nodes) {
+      for (const pin of node.pins) {
+        if (minor === '5.6' && pin.type === 'FVector') {
+          expectedIssues.push(`${graph.path}|${pin.path}: default needs type-specific interpretation`);
+          pin.default = null;
+        }
+      }
+      node.pins.sort(byPinPath);
+    }
+  }
+  t.assert(actual.complete === (expectedIssues.length === 0) && isDeepStrictEqual(actual.issues, expectedIssues), minor + ' reports exactly the unavailable aggregate defaults');
+  t.assert(isDeepStrictEqual(normalized, expected.graphs), minor + ' root, library, nested graph, directed links and supported pin defaults match Unreal');
+}
 const nested = ctx.exports.find(e => e.objectName === 'Nested_ContainedGraph');
 const nestedIndex = ctx.exports.indexOf(nested) + 1;
 const linkIndex = ctx.exports.findIndex(e => e.outerIndex === nestedIndex &&

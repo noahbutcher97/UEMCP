@@ -735,15 +735,105 @@
         }
       ]
     },
+    "native-fixture-lifetime": {
+      "runner": "native",
+      "scope": "Owned native fixture teardown, caller Undo and Redo, interrupted setup and ordinary garbage collection.",
+      "capabilities": [
+        "engine",
+        "nullrhi"
+      ],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPAnimationFixtureChecks.h",
+          "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPFixtureLifetime.h",
+          "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPOwnedPieTests.cpp"
+      ],
+      "suites": [
+        {
+          "name": "native",
+          "cases": [
+            "UEMCP.SerializationOracle.PinDefaultSupplement",
+            "UEMCP.AssetEditorCapture.CaptureUnsupportedHelper",
+            "UEMCP.AssetEditorCapture.FixtureExternalOwner",
+            "UEMCP.AssetEditorCapture.FixturePartialSetup",
+            "UEMCP.BlueprintHandlers.FixtureExternalOwner",
+            "UEMCP.BlueprintHandlers.PawnFixtureEarlyReturn",
+            "UEMCP.BlueprintHandlers.WriterPinDefaults",
+            "UEMCP.BlueprintHelpers.VariableDefaults",
+            "UEMCP.Animation.CachedPoseReferences",
+            "UEMCP.GraphActions.AssetPlacement",
+            "UEMCP.MaterialParameters.AssociatedValues",
+            "UEMCP.Animation.MontageTimeline",
+            "UEMCP.OwnedComponentEdit.FixtureExternalOwner",
+            "UEMCP.OwnedComponentEdit.FixtureInterruptedEdit",
+              "UEMCP.OwnedComponentEdit.FixturePartialSetup",
+              "UEMCP.PIEOwnership.QueuedReplacement"
+          ]
+        }
+      ]
+    },
+    "native-fixture-lifetime-rendered": {
+      "runner": "native",
+      "scope": "Toolkit ownership after another editor tick in an offscreen rendered Win64 editor.",
+      "capabilities": [
+        "engine",
+        "rendered"
+      ],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPAssetEditorCaptureTests.cpp",
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPFixtureLifetime.h"
+      ],
+      "suites": [
+        {
+          "name": "native",
+          "cases": [
+            "UEMCP.AssetEditorCapture.FixtureEditorCloseAfterTick.Borrowed",
+            "UEMCP.AssetEditorCapture.FixtureEditorCloseAfterTick.Capture",
+            "UEMCP.AssetEditorCapture.FixtureEditorCloseAfterTick.Interrupt"
+          ]
+        }
+      ]
+    },
+    "native-fixture-lifetime-rigvm": {
+      "runner": "native",
+      "scope": "Runtime asset and editor-data lifetime on engines providing RigVMRuntimeAsset.h.",
+      "capabilities": [
+        "engine",
+        "nullrhi"
+      ],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPRigVMInspectionTests.cpp"
+      ],
+      "suites": [
+        {
+          "name": "native",
+          "cases": [
+            "UEMCP.RigVM.RuntimeAssetInspection"
+          ]
+        }
+      ]
+    },
+    "native-fixture-lifetime-chooser": {
+      "runner": "native",
+      "scope": "Caller-held destination survives refused multi-asset Chooser provisioning on a fresh owned fixture host with Chooser authoring.",
+      "capabilities": ["engine", "nullrhi", "owned-host"],
+      "fixturePaths": [
+        "server/fixtures/uemcp-fixture/Source/UEMCPFixture/ChooserFixtureLibrary.cpp"
+      ],
+      "suites": [{
+        "name": "native",
+        "cases": ["UEMCPFixture.Chooser.ExistingResultPreservesCaller"]
+      }]
+    },
     "native-owned-component-edit": {
       "runner": "native",
-      "scope": "Three unsaved Actor Blueprint/OwnedScene cases: live vector, scalar broadcast and boolean edits, bounded errors, external test transaction undo/redo, and rejection outside a transaction preserving prior undo. No command-owned transaction, persistence, CDO-default undo, TCP/MCP, PIE or rendering guarantee.",
+      "scope": "Unsaved component edits, external transactions and refusal preserve the caller's history. Fixture ownership is exercised on successful, interrupted and partial setup.",
       "capabilities": [
         "engine",
         "nullrhi"
       ],
       "fixturePaths": [
         "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPOwnedComponentEditTests.cpp",
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPFixtureLifetime.h",
         "plugin/UEMCP/Source/UEMCP/Private/BlueprintHandlers.cpp"
       ],
       "suites": [
@@ -752,7 +842,10 @@
           "cases": [
             "UEMCP.OwnedComponentEdit.LiveValuesAndErrors",
             "UEMCP.OwnedComponentEdit.ExternalTransactionUndoRedo",
-            "UEMCP.OwnedComponentEdit.RejectedEditPreservesPriorUndo"
+            "UEMCP.OwnedComponentEdit.RejectedEditPreservesPriorUndo",
+            "UEMCP.OwnedComponentEdit.FixtureExternalOwner",
+            "UEMCP.OwnedComponentEdit.FixtureInterruptedEdit",
+            "UEMCP.OwnedComponentEdit.FixturePartialSetup"
           ]
         }
       ]
@@ -884,6 +977,9 @@
           "cases": [
             "owned PIE lifecycle: two complete start runtime stop cycles with exact actor and typed probes",
             "owned PIE lifecycle: asynchronous start and stop are polled until observed",
+            "owned PIE lifecycle: replacement with the same runtime world survives guarded lifecycle cleanup",
+            "owned PIE lifecycle: reconciliation after a lost start reply preserves the replacement",
+            "owned PIE lifecycle: editor restart between start and stop rejects the previous ownership epoch",
             "owned PIE lifecycle: wrong name fails and cleans up the owned session",
             "owned PIE lifecycle: wrong class fails and cleans up the owned session",
             "owned PIE lifecycle: wrong matched_by fails and cleans up the owned session",
@@ -941,6 +1037,8 @@
             "owned PIE transport: editor unknown prevents dispatch",
             "owned PIE transport: owner unknown prevents dispatch",
             "owned PIE transport: stale deploy prevents dispatch",
+            "owned PIE transport: legacy unscoped coordinator reconciliation is rejected before dispatch",
+            "owned PIE transport: cleanup proof must match the dispatched UUID and ownership epoch",
             "owned PIE transport: typed error envelope {\"status\":\"error\",\"code\":\"PIE_NOT_RUNNING\",\"error\":\"Typed PIE_NOT_RUNNING\",\"detail\":{\"witness\":true}}",
             "owned PIE transport: typed error envelope {\"success\":false,\"error\":\"stopped\",\"code\":\"PIE_NOT_RUNNING\"}",
             "owned PIE transport: typed error envelope {\"status\":\"success\",\"result\":{\"error\":\"stopped\",\"code\":\"PIE_NOT_RUNNING\"}}",

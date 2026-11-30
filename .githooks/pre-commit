@@ -68,8 +68,8 @@ fi
 # server.mjs writes captured codenames to known-test-targets at startup;
 # we lift them into forbidden-tokens here so the same commit's grep picks
 # them up. Idempotent: skips entries already present (whole-line, case-
-# insensitive). Append-only — sort+dedup canonicalization is owned by
-# setup-uemcp.bat / sync-plugin.bat (those rewrite the file end-to-end).
+# insensitive). Like project discovery, append new names without rewriting
+# other private entries.
 if [[ -f "$known_targets" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     trimmed="${line#"${line%%[![:space:]]*}"}"

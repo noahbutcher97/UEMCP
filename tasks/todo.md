@@ -211,6 +211,32 @@ reviewer replay are recorded against the final revision.
 - [x] [19. Connect direct, live and snapshot reads across callers](../docs/plans/workloads-and-package-inspection.md#19-connect-direct-live-and-snapshot-reads-across-callers)
 - [x] [20. Qualify the whole caller matrix and close the work](../docs/plans/workloads-and-package-inspection.md#20-qualify-the-whole-caller-matrix-and-close-the-work)
 
+## Fixture lifetime and deferred coverage
+
+Follow the [unit plan and acceptance criteria](../docs/plans/fixture-lifetime-and-coverage.md#how-each-unit-closes)
+in order. Check each unit after a different reviewer challenges the implementation,
+the author resolves findings, and the reviewer verifies the final revision.
+Track historical crash attribution separately from the fixture ownership checks.
+See the [runtime results and independent review findings](../docs/plans/fixture-lifetime-results.md).
+
+- [x] [21. Inventory owners and prepare crash capture](../docs/plans/fixture-lifetime-and-coverage.md#21-inventory-owners-and-prepare-crash-capture)
+- [x] [22. Share the lifetime contract and repair component fixtures](../docs/plans/fixture-lifetime-and-coverage.md#22-share-the-lifetime-contract-and-repair-component-fixtures)
+- [x] [23. Repair remaining fixture families and editor close paths](../docs/plans/fixture-lifetime-and-coverage.md#23-repair-remaining-fixture-families-and-editor-close-paths)
+- [x] [24. Qualify the class-wide repair and guard new fixtures](../docs/plans/fixture-lifetime-and-coverage.md#24-qualify-the-class-wide-repair-and-guard-new-fixtures)
+- [x] [25. Decode the first legacy RigVM layout on UE 5.3](../docs/plans/fixture-lifetime-results.md#unit-25--saved-rigvm-models-on-ue-532)
+- [x] [26. Qualify UE 5.6 RigVM and protect newer layouts](../docs/plans/fixture-lifetime-results.md#unit-26--saved-rigvm-models-on-ue-561-584-and-59-preview-2)
+- [ ] [27. Extend shared native struct decoding](../docs/plans/fixture-lifetime-and-coverage.md#27-extend-shared-native-struct-decoding)
+- [ ] [28. Extend Chooser columns and results](../docs/plans/fixture-lifetime-and-coverage.md#28-extend-chooser-columns-and-results)
+- [ ] [29. Resolve nested Choosers and qualify DR-2a](../docs/plans/fixture-lifetime-and-coverage.md#29-resolve-nested-choosers-and-qualify-dr-2a)
+- [ ] [30. Run a registered workload in a ticking game world](../docs/plans/fixture-lifetime-and-coverage.md#30-run-a-registered-workload-in-a-ticking-game-world)
+- [ ] [31. Produce a verifiable rendered frame](../docs/plans/fixture-lifetime-and-coverage.md#31-produce-a-verifiable-rendered-frame)
+- [ ] [32. Qualify recovery and ownership for both modes](../docs/plans/fixture-lifetime-and-coverage.md#32-qualify-recovery-and-ownership-for-both-modes)
+- [ ] [33. Establish real cooked inputs and a cooked-runtime comparison](../docs/plans/fixture-lifetime-and-coverage.md#33-establish-real-cooked-inputs-and-a-cooked-runtime-comparison)
+- [ ] [34. Read loose and split cooked packages](../docs/plans/fixture-lifetime-and-coverage.md#34-read-loose-and-split-cooked-packages)
+- [ ] [35. Qualify unversioned property data](../docs/plans/fixture-lifetime-and-coverage.md#35-qualify-unversioned-property-data)
+- [ ] [36. Read IoStore-backed packages](../docs/plans/fixture-lifetime-and-coverage.md#36-read-iostore-backed-packages)
+- [ ] [37. Verify the published support matrix through normal callers](../docs/plans/fixture-lifetime-and-coverage.md#37-verify-the-published-support-matrix-through-normal-callers)
+
 ## Checkpoint for every selected slice
 
 - [ ] Bound the implementation handoff, exact verification commands and resources.

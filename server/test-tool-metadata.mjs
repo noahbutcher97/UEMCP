@@ -706,8 +706,8 @@ try {
   // was not part of the prior 144). 152 = 149 + 3: D202 added describe_tool,
   // call_tool and call_mutating_tool to management.
   t.assert(
-    listedRows.length === 186,
-    'independent all-enabled tools/list inventory contains 186 registered tools',
+    listedRows.length === 187 && listedByName.has('get_pie_ownership'),
+    'independent all-enabled tools/list inventory contains 187 registered tools including guarded PIE discovery',
     `listed=${listedRows.length}`,
   );
 

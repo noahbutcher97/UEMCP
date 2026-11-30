@@ -13,7 +13,10 @@ const check = async (name, run) => {
 };
 initBlueprintsWriteTools(yaml.load(readFileSync(new URL('../tools.yaml', import.meta.url), 'utf8')));
 const blueprint_name = '/Game/__UEMCPTests/BP_OfflineRouting';
-const nativeCases = ['LiveValuesAndErrors', 'ExternalTransactionUndoRedo', 'RejectedEditPreservesPriorUndo'].map(name => `UEMCP.OwnedComponentEdit.${name}`);
+const nativeCases = [
+  'LiveValuesAndErrors', 'ExternalTransactionUndoRedo', 'RejectedEditPreservesPriorUndo',
+  'FixtureExternalOwner', 'FixtureInterruptedEdit', 'FixturePartialSetup',
+].map(name => `UEMCP.OwnedComponentEdit.${name}`);
 const nativeSource = 'plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPOwnedComponentEditTests.cpp';
 const handlerSource = 'plugin/UEMCP/Source/UEMCP/Private/BlueprintHandlers.cpp';
 
@@ -61,7 +64,7 @@ await check('owned live edit: native profile requires exact source registrations
   assert.equal(native.runner, 'native');
   assert.deepEqual(native.capabilities, ['engine', 'nullrhi']);
   assert.deepEqual(native.suites, [{ name: 'native', cases: nativeCases }]);
-  assert.deepEqual(native.fixturePaths, [nativeSource, handlerSource]);
+  assert.deepEqual(native.fixturePaths, [nativeSource, 'plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPFixtureLifetime.h', handlerSource]);
   const source = readFileSync(new URL(`../${nativeSource}`, import.meta.url), 'utf8');
   const registrations = [...source.matchAll(/IMPLEMENT_SIMPLE_AUTOMATION_TEST\s*\(\s*\w+\s*,\s*"(UEMCP\.OwnedComponentEdit\.[A-Za-z]+)"/g)].map(match => match[1]);
   assert.deepEqual(registrations, nativeCases);

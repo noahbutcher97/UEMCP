@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, lstatSync } from 'node:fs';
 import { resolve, relative, isAbsolute, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hasActiveRenderers } from './native-test-report.mjs';
 
 const DEFAULT_MANIFEST = new URL('./fixtures/test-profiles.json', import.meta.url);
 export const CASE_MARKER = 'UEMCP_CASE ';
@@ -95,6 +96,9 @@ export function validateExecution(evidence, profile, expectedSourceState) {
     for (const name of required.cases) {
       const found = cases.filter(item => item?.name === name);
       if (found.length !== 1 || found[0].state !== 'passed') errors.push(`Missing, duplicate or unsuccessful case: ${required.name}/${name}`);
+      if (profile.runner === 'native' && profile.capabilities?.includes('rendered') && !hasActiveRenderers(found[0]?.renderers)) {
+        errors.push(`Missing renderer for native case: ${name}`);
+      }
     }
   }
   return errors;

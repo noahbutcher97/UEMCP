@@ -85,10 +85,13 @@ node run-rotation.mjs --test-profile owned-pie-lifecycle-offline --json
 npm test
 ```
 
-The runner verifies initially stopped PIE, typed `PIE_NOT_RUNNING`, requests
-viewport PIE, polls for one standalone runtime world, checks `ALREADY_RUNNING`,
-checks a known actor, checks `ACTOR_NOT_FOUND` for an independently absent name,
-requests stop, and polls stopped state. It repeats the complete cycle twice.
+The runner verifies idle PIE and the typed `PIE_NOT_RUNNING` response. Each
+cycle uses a fresh session UUID and records the ownership epoch returned by the
+editor. It requests viewport PIE, observes one standalone runtime world, and
+repeats start with the same UUID to verify that the editor keeps the first
+session. It checks a known actor and the `ACTOR_NOT_FOUND` response for an
+independently absent name, requests a guarded stop, and verifies release and
+zero runtime contexts. It repeats the complete cycle twice.
 Actor name, full class path, location, rotation, scale and `CustomTimeDilation`
 must match the supplied oracle exactly. World package path, preserved UWorld
 object name, default instance and standalone net mode are also checked.
@@ -104,7 +107,7 @@ has `world_name: Lifecycle` and
 ## Adapter contract
 
 Construct `createOwnedPieTransport` with a dedicated `ConnectionManager`, attached
-`ProjectContext`, `verifyOwnedHost`, and `reconcile`. Use a single owner and do not
+`ProjectContext`, `verifyOwnedHost`, and `reconcileOwnedSession`. Use a single owner and do not
 share this manager with unrelated command dispatch. Project generation and
 canonical project identity are captured at construction. Live mutation readiness
 is required for every call in this owned lifecycle, including observations.
@@ -118,20 +121,25 @@ prevents an expired queued command from dispatching. Readiness is checked both a
 dispatch and after a successful response. Original transport errors survive
 readiness loss. Calls on the adapter cannot overlap.
 
-A start/stop timeout does **not** cancel Unreal's queued or running operation.
-Transport failures, malformed acknowledgements, post-dispatch readiness loss,
-and unknown server errors lock all future calls on this adapter. Only the
-source-confirmed pre-mutation errors are treated as rejections: start's
-`NO_EDITOR`, `ALREADY_RUNNING`, `INVALID_PIE_MODE`; stop's `NO_EDITOR`.
-An ambiguous mutation retains its ProjectContext mutation guard despite late
-replies. No late response unlocks the adapter.
+Start each cycle with `get_pie_ownership({session_id})` and record the returned
+`ownership_epoch`. Automated start and stop calls carry both `session_id` and
+`expected_ownership_epoch`. The adapter uses the distinct native verbs
+`start_pie_owned` and `stop_pie_owned` and verifies the echoed ID, ownership
+state and epoch. Unsupported plugins fail during preflight. A different epoch
+identifies a new editor ownership registry and ends the operation.
+
+A start or stop timeout can leave an editor operation pending. Transport
+failures, malformed acknowledgements, post-dispatch readiness loss and unknown
+server errors lock the adapter and retain its ProjectContext mutation guard.
+The adapter recognizes typed pre-mutation rejections for missing editor,
+invalid arguments, an occupied editor and a retired token. Late replies leave
+the adapter locked.
 
 Both owner callbacks receive `{deadlineAt, timeoutMs, signal, identity,
-generation}`. Verification also receives `oracle`; reconciliation also receives
-the original `reason` and `ambiguity`. The callbacks must obey the deadline and
-cooperate with the signal. The adapter bounds its local wait, checks elapsed time
-after fulfillment, and aborts its signal on expiry. This cannot cancel remote
-commands or a callback that ignores the signal.
+generation}`. Verification also receives `oracle`. Reconciliation receives
+the original `reason`, `ambiguity`, and the `session_id` and
+`ownership_epoch` for any attempted PIE start. Callbacks must honor the deadline
+and signal. A locally expired wait can leave a remote command in flight.
 
 A deadline failure after verification starts locks the adapter, even if the
 verifier ignores cancellation or later settles. Reads, start/stop and another
@@ -151,27 +159,35 @@ standalone client with simulation disabled. Return exactly the positive facts:
 { owned: true, mapPath: oracle.mapPath, missingActorAbsent: true, standalone: true }
 ```
 
-`reconcile` operates out of band under that same exclusive ownership. It must
-resolve/drain outstanding transport and GameThread requests, account for pending
-`RequestPlaySession` / `RequestEndPlayMap`, and then prove PIE stopped with no
-pending lifecycle operation capable of restarting it. A single stopped snapshot
-or `stop_pie` returning `was_running:false` is insufficient while start is pending.
-Return `{owned:true, stopped:true, pendingOperationsDrained:true}` only with that
-evidence. Include native receipts in the coordinator's retained evidence.
+The out-of-band `reconcileOwnedSession` callback drains outstanding transport and game
+thread work. When it receives a session UUID, it uses `stop_pie` with that
+UUID and the expected ownership epoch. This retires a pending start even
+when the editor receives stop first. Read the status again with the same UUID.
+Preserve a foreign session, including one with the same PIE instance or world
+path. An epoch change or lost ownership evidence requires the coordinator to
+handle the old operation. Keep the native receipts with the callback result.
 
-Reconciliation is attempted at most once per adapter. Success releases its
-retained mutation guard and permanently closes that instance. Failure or timeout
-leaves it locked; the coordinator handles any remaining callback/remote work out
-of band. A new adapter requires renewed owner verification. Do not automatically
-clear the old guard, retry timed-out commands, or reuse the old adapter.
+For a session-scoped reconciliation, return the UUID and epoch actually
+verified alongside the three positive ownership and drainage facts.
 
-On failure after observing a valid running world, the runner attempts bounded
-stop-and-poll cleanup. If that fails, it invokes bounded reconciliation once.
-Before startup has been observed, it goes straight to reconciliation because a
-no-op stop does not drain pending startup. The original failure remains primary,
-with `error.cleanup` and completed `error.events` attached. Worst-case local wait
-is the main budget plus two cleanup budgets; an uncooperative callback or remote
-operation remains an explicit owner obligation after the local wait expires.
+```js
+{ owned: true, stopped: true, pendingOperationsDrained: true, session_id, ownership_epoch }
+```
+
+Here `stopped` describes the requested session. If verification failed before a
+start was attempted, the callback receives no session UUID. It checks the host
+lease and drains its outstanding verification work without issuing a PIE stop.
+The three positive facts suffice for that case. A wrong UUID, changed epoch,
+unverified drainage or callback timeout leaves the adapter locked. Successful
+reconciliation releases the mutation guard and closes the adapter.
+
+When the adapter is still open after an attempted start, the runner can issue
+a bounded, guarded stop even before the first runtime world appears. It checks
+both the ownership registry and runtime state before declaring normal cleanup
+complete. Ambiguous dispatch through a locked adapter requires out-of-band
+reconciliation. A known replacement survives cleanup. Failure preserves the
+original error and completed cycles in `error.cleanup` and `error.events`.
+The local wait is bounded by the main budget plus up to two cleanup budgets.
 
 ## Native queue handoff
 
@@ -193,7 +209,7 @@ assets, or clean native resources. Queue prerequisites:
 4. A distinct actor name independently confirmed absent from the entire runtime
    map. This is the negative actor probe.
 5. One in-process PIE client, net mode `Standalone`, no simulation or extra
-   worlds. The runner sends `{mode:'viewport'}`. **Do not use `mode:'standalone'`**:
+   worlds. The runner sends `mode:'viewport'` with its UUID and expected ownership epoch. **Do not use `mode:'standalone'`**:
    the current handler selects `NewProcess`, outside this runtime world lane.
 6. Implement the bounded owner callbacks above. If reliable pending-operation
    drainage cannot be established, reconciliation must fail and retain ownership
@@ -206,7 +222,7 @@ import { createOwnedPieTransport } from './server/owned-pie-transport.mjs';
 import { runOwnedPieLifecycle } from './server/owned-pie-lifecycle.mjs';
 
 const adapter = createOwnedPieTransport({
-  projectContext, connectionManager, verifyOwnedHost, reconcile,
+  projectContext, connectionManager, verifyOwnedHost, reconcileOwnedSession,
 });
 const result = await runOwnedPieLifecycle({
   adapter,

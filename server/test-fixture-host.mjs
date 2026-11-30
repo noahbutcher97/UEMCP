@@ -197,6 +197,10 @@ try {
       assert.ok(argv[argv.indexOf('--report-dir') + 1].startsWith(join(opts.outputRoot, 'native-')));
       const extras = argv.filter((_, index) => argv[index - 1] === '--extra-arg');
       assert.deepEqual(extras.slice(0, ownedHostEngineArgs.length), [...ownedHostEngineArgs]);
+      assert.ok(extras.includes('-DisablePlugins=Fab') && extras.includes('-UDPMESSAGING_TRANSPORT_ENABLE=False'));
+      assert.ok(extras.some(arg => arg.startsWith('-ini:EditorSettings:')
+        && arg.includes('[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False')
+        && arg.includes('[/Script/UnrealEd.AnalyticsPrivacySettings]:bSendUsageData=False')));
       return 0;
     } });
     assert.equal(code, 0); await validateFixtureHost(opts);

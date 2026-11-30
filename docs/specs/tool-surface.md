@@ -46,7 +46,7 @@ Direct Chooser inspection additionally checks the saved FortniteMain version use
 ### Reason-Code Taxonomy
 
 - Parser core: `unknown_struct`, `unknown_property_type`, `unexpected_preamble`, `serial_range_out_of_bounds`, `value_overruns_serial`, `tag_header_read_failed`, `property_tag_extensions`, `value_read_failed`, `delegate_not_serialized`, `localized_text`, and `size_budget_exceeded`.
-- Containers: `complex_element_container`, `container_count_unreasonable`, `set_with_removed_items`, `map_with_removed_items`, `map_type_params_missing`, `map_key_type_unsupported`, `map_value_type_unsupported`, `map_value_struct_name_missing`, `struct_key_map`, and `tagged_struct_terminator_missing`.
+- Containers: `complex_element_container`, `container_count_unreasonable`, `container_payload_size_mismatch`, `set_with_removed_items`, `map_with_removed_items`, `map_type_params_missing`, `map_key_type_unsupported`, `map_value_type_unsupported`, `map_value_struct_name_missing`, `struct_key_map`, and `tagged_struct_terminator_missing`.
 - Struct layouts: `body_instance_native_layout_unknown`.
 - Bounded subobject output: `subobject_budget_exhausted`.
 
@@ -87,6 +87,8 @@ Active toolset membership and layer assignment come from `tools.yaml`.
 **Input mapping**: `create_input_mapping` is superseded by `create_input_action` and `create_input_mapping_context`.
 
 ## RigVM and Chooser inspections
+
+The saved RigVM reader accepts these observed editor package and RigVM custom version pairs. UE 5.3.2 uses 1009/2, UE 5.6.1 uses 1017/18, UE 5.8.4 uses 1018/25 and UE 5.9 Preview 2 uses 1018/27. A mismatched pair returns `UNSUPPORTED_RIGVM_LAYOUT`. Vector pins can expose individual scalar components even when the aggregate default requires Unreal. Such pins have a null default and a graph-qualified entry in `issues`. If the asset name is uncertain, use `query_asset_registry` with its containing `/Game` folder as `path_prefix`.
 
 The live tools `get_rigvm_graph` and `get_chooser_table` return `origin: live_editor`, the running engine version and the package's current dirty state.
 

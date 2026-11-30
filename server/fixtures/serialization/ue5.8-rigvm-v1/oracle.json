@@ -1,0 +1,205 @@
+{
+  "engine": "5.8.4-58902052+++UE5+Release-5.8",
+  "source_sha256": "41ce0ac534b7def9b0baeddd5af1c4ebda2773092946f2fc88e323d78c7515da",
+  "graphs": [
+    {
+      "path": "RigVMModel::",
+      "nodes": [
+        {
+          "name": "NorthRack",
+          "pins": []
+        },
+        {
+          "name": "SouthRack",
+          "pins": []
+        }
+      ],
+      "links": []
+    },
+    {
+      "path": "RigVMModel::|NorthRack",
+      "nodes": [
+        {
+          "name": "Entry",
+          "pins": []
+        },
+        {
+          "name": "Return",
+          "pins": []
+        },
+        {
+          "name": "NorthAnchor",
+          "pins": [
+            {
+              "path": "NorthAnchor.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "NorthAnchor.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "NorthAnchor.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Feed",
+          "pins": [
+            {
+              "path": "Feed.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "1.000000"
+            },
+            {
+              "path": "Feed.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "-6.625"
+            },
+            {
+              "path": "Feed.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Fold",
+          "pins": [
+            {
+              "path": "Fold.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Fold.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Fold.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "source": "Feed.Result",
+          "target": "Fold.A"
+        },
+        {
+          "source": "Feed.Result",
+          "target": "Fold.B"
+        }
+      ]
+    },
+    {
+      "path": "RigVMModel::|SouthRack",
+      "nodes": [
+        {
+          "name": "Entry",
+          "pins": []
+        },
+        {
+          "name": "Return",
+          "pins": []
+        },
+        {
+          "name": "SouthAnchor",
+          "pins": [
+            {
+              "path": "SouthAnchor.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "SouthAnchor.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "SouthAnchor.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Feed",
+          "pins": [
+            {
+              "path": "Feed.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "1.000000"
+            },
+            {
+              "path": "Feed.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "1.000000"
+            },
+            {
+              "path": "Feed.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Fold",
+          "pins": [
+            {
+              "path": "Fold.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "57.375"
+            },
+            {
+              "path": "Fold.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Fold.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "source": "Feed.Result",
+          "target": "Fold.B"
+        }
+      ]
+    },
+    {
+      "path": "FunctionLibrary::",
+      "nodes": [],
+      "links": []
+    }
+  ]
+}

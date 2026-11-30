@@ -22,6 +22,7 @@
 
 import { z } from 'zod';
 import { graphActionAssetPath } from './graph-action-session.mjs';
+import { isPieSessionId, readPieOwnership } from './pie-ownership.mjs';
 
 // ── Wire-type map (populated by initMenhanceTools from tools.yaml) ──
 let MENHANCE_WIRE_MAP = {};
@@ -51,6 +52,11 @@ export function initMenhanceTools(toolsData) {
 const physicsAssetPath = z.string().startsWith('/Game/').max(512);
 const physicsName = z.string().min(1).max(255);
 const twistLimit = z.number().finite().min(1).max(179);
+const pieSessionId = z.string()
+  .refine(isPieSessionId, 'Supply a nonzero lowercase, hyphenated UUID.')
+  .describe('Fresh caller-generated UUID. Keep it to query or stop this specific Play In Editor session.');
+const expectedPieEpoch = z.string().refine(isPieSessionId, 'Supply the ownership_epoch UUID returned by the editor.')
+  .optional().describe('Use ownership_epoch from get_pie_ownership to reject a request after the editor or plugin restarts.');
 
 const dataAssetProperty = {
   asset_path: z.string().min(1).max(512).describe('Exact /Game DataAsset package or object path'),
@@ -120,7 +126,9 @@ export const MENHANCE_SCHEMAS = {
   },
 
   start_pie: {
-    description: 'Launch Play In Editor (viewport, standalone, new_window)',
+    ownedPieWireType: 'start_pie_owned',
+    description: 'Launch Play In Editor. Supply a fresh session_id for an in-process start that you can identify after reconnecting.',
+    unknownArgumentMessage: 'Use mode, session_id and expected_ownership_epoch when starting guarded Play In Editor.',
     schema: {
       // W-B (D142): enum-narrowed; pre-W-B mode was z.string().optional() so
       // typos silently fell through to viewport (Gauntlet Findings 4.3 + 4.7).
@@ -129,13 +137,24 @@ export const MENHANCE_SCHEMAS = {
       // C++ side as defense-in-depth.
       mode: z.enum(['viewport', 'standalone', 'new_window']).optional()
         .describe('viewport | standalone | new_window (default viewport)'),
+      session_id: pieSessionId.optional(),
+      expected_ownership_epoch: expectedPieEpoch,
     },
     isReadOp: false,
   },
 
   stop_pie: {
-    description: 'End current PIE session',
-    schema: {},
+    ownedPieWireType: 'stop_pie_owned',
+    description: 'Supply the session_id from start_pie to stop only that session. Omitting it requests a stop of the current session.',
+    unknownArgumentMessage: 'Use session_id for an ownership-checked stop.',
+    schema: { session_id: pieSessionId.optional(), expected_ownership_epoch: expectedPieEpoch },
+    isReadOp: false,
+  },
+
+  get_pie_ownership: {
+    description: 'Check whether the editor owns a queued or running Play In Editor request for your session_id. Use after reconnecting or losing a start or stop reply.',
+    unknownArgumentMessage: 'Supply the session_id used in start_pie.',
+    schema: { session_id: pieSessionId, expected_ownership_epoch: expectedPieEpoch },
     isReadOp: false,
   },
 
@@ -813,6 +832,9 @@ async function waitForPIEActorStable(validated, connectionManager) {
 }
 
 function applyToolSpecificValidation(toolName, validated) {
+  if (toolName === 'start_pie' && validated.session_id && validated.mode === 'standalone') {
+    throw new Error('Guarded PIE requires an in-process session. Choose viewport or new_window.');
+  }
   if (
     toolName === 'get_anim_graph'
     && validated.include_pin_defaults === true
@@ -845,6 +867,23 @@ export async function executeMenhanceTool(toolName, args, connectionManager, sen
   const schema = z.object(def.schema);
   const validated = applyToolSpecificValidation(toolName,
     (def.unknownArgumentMessage ? schema.strict(def.unknownArgumentMessage) : schema).parse(args));
+
+  if (def.ownedPieWireType && validated.expected_ownership_epoch && !validated.session_id) {
+    throw new Error('expected_ownership_epoch requires session_id for a guarded PIE request.');
+  }
+  if (toolName === 'get_pie_ownership' || (def.ownedPieWireType && validated.session_id !== undefined)) {
+    // Older plugins ignore extra parameters on the legacy mutations. Only a
+    // distinct wire command can require the editor itself to enforce ownership.
+    const command = def.ownedPieWireType ?? toolName;
+    try {
+      const response = await connectionManager.send('tcp-55558', command, validated, { skipCache: true });
+      readPieOwnership(response?.result, validated.session_id, validated.expected_ownership_epoch);
+      return response;
+    } catch (error) {
+      if (error.code !== 'UNKNOWN_COMMAND') throw error;
+      throw Object.assign(new Error('This editor plugin lacks guarded PIE controls. Sync and rebuild the matching UEMCP plugin, then restart the editor.', { cause: error }), { code: 'PIE_OWNERSHIP_UNAVAILABLE' });
+    }
+  }
 
   if (toolName === 'find_graph_actions') {
     if (!validated.graph_name && !validated.graph_guid) throw new Error('Supply graph_name or graph_guid to find_graph_actions.');

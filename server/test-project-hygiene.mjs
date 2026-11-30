@@ -139,6 +139,35 @@ function runGit(cwd, args) {
 }
 
 {
+  const root = makeTempRoot();
+  try {
+    runGit(root, ['init']);
+    runGit(root, ['config', '--local', '--add', 'uemcp.publicProjectName', 'PublicWrapper']);
+    const projectRoot = join(root, 'PUBLICWRAPPER', 'PublicWrapperExtended');
+    const captured = registerProjectCodenames({ repoRoot: root, projectRoot, stderr: { write() {} } });
+    t.assert(captured.registered.join(',') === 'PublicWrapperExtended',
+      'attach remembers the exact locally reviewed name and still captures a longer private name');
+    const rulesPath = resolveGitInfoPath(root, 'info/forbidden-tokens');
+    const original = '# owner rules\r\nUnrelatedToken\r\nregex:^Reserved[0-9]+$';
+    writeFileSync(rulesPath, original);
+    const cli = join(repoRoot, 'server', 'register-deployment-codenames.mjs');
+    const deploy = () => runProcess(process.execPath, [cli, root, 'PublicWrapperExtended', 'PUBLICWRAPPER'], { cwd: repoRoot });
+    t.assert(deploy().status === 0 && deploy().status === 0, 'setup and sync registrar succeeds from an unrelated current directory');
+    t.assert(readFileSync(rulesPath, 'utf8') === original + '\nPublicWrapperExtended\n',
+      'deploy preserves existing rule bytes, captures a new descriptor once and skips only the reviewed name');
+    writeFileSync(rulesPath, original + '\nPublicWrapper\n');
+    writeFileSync(join(root, 'proof.txt'), 'PUBLICWRAPPER\n');
+    runGit(root, ['add', 'proof.txt']);
+    const rejected = runProcess('git', ['-c', hooksConfig, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      'commit', '-m', 'Check configured rule'], { cwd: root });
+    t.assert(rejected.status !== 0 && /codename detected/i.test(rejected.stderr),
+      'an explicitly protected name still blocks a real commit after owner classification');
+  } finally {
+    cleanup(root);
+  }
+}
+
+{
   const preCommit = readFileSync(join(repoRoot, '.githooks', 'pre-commit'), 'utf8');
   const prePush = readFileSync(join(repoRoot, '.githooks', 'pre-push'), 'utf8');
   const setupBat = readFileSync(join(repoRoot, 'setup-uemcp.bat'), 'utf8');
@@ -149,12 +178,8 @@ function runGit(cwd, args) {
     t.assert(!source.includes('tokens=".git/info/forbidden-tokens"'), `${name} does not hard-code forbidden-tokens under literal .git`);
   }
   for (const [name, source] of [['setup-uemcp.bat', setupBat], ['sync-plugin.bat', syncBat]]) {
-    t.assert(source.includes('rev-parse --git-path info/forbidden-tokens'), `${name} resolves forbidden-tokens through git-path`);
-    t.assert(source.includes('if not defined TOKENS_PATH set "TOKENS_PATH=%UEMCP_PATH%\\.git\\info\\forbidden-tokens"'), `${name} keeps a non-git fallback for forbidden-tokens`);
-    t.assert(
-      source.includes("'fixture','fixtures','uemcpfixture','uemcp-fixture'"),
-      `${name} rejects generic fixture project names`
-    );
+    t.assert(source.includes('register-deployment-codenames.mjs" "%UEMCP_PATH%" "%PROJECT_NAME%" "%PARENT_DIR_NAME%"'),
+      `${name} passes the descriptor and parent through the shared registrar`);
   }
   t.assert(resolveGitInfoPath(repoRoot, 'info/known-test-targets.txt').replace(/\\/g, '/').includes('/.git/info/known-test-targets.txt'),
     'project hygiene resolves known-test-targets through git info path');

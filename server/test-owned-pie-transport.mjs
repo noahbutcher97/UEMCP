@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createOwnedPieTransport } from './owned-pie-transport.mjs';
 import { TestRunner } from './test-helpers.mjs';
 import { TcpTransportError } from './tcp-transport.mjs';
-import { fixture, oracle, success, wireError, stopped, deferred, nextTurn } from './owned-pie-test-fixture.mjs';
+import { fixture, oracle, testEpoch, success, wireError, stopped, deferred, nextTurn } from './owned-pie-test-fixture.mjs';
 
 const t = new TestRunner('Owned PIE transport offline');
 async function check(name, fn) {
   try { await fn(); t.assert(true, `owned PIE transport: ${name}`); }
   catch (error) { t.assert(false, `owned PIE transport: ${name}`, error.stack); }
 }
-const call = (f, command = 'get_pie_session_state', budget = 1000) => f.adapter.call(command, {}, { deadlineAt: Date.now() + budget });
+const sessionId = '6af11126-ca69-4610-bdc2-50e9b7c271fe';
+const call = (f, command = 'get_pie_session_state', budget = 1000) => f.adapter.call(command, { session_id: sessionId, ...(command === 'start_pie' || command === 'stop_pie' ? { expected_ownership_epoch: testEpoch } : {}) }, { deadlineAt: Date.now() + budget });
 
 await check('real context handshake and manager send remain uncached', async () => {
   const f = await fixture();
@@ -18,6 +20,12 @@ await check('real context handshake and manager send remain uncached', async () 
   assert.equal(f.fake.callsFor('get_pie_session_state').length, 2);
   assert.deepEqual(await call(f), stopped);
   assert.equal(f.fake.lastCall('get_pie_session_state').port, 55558);
+  for (const command of ['start_pie', 'stop_pie', 'get_pie_ownership']) {
+    for (const id of [undefined, 'bad', sessionId.toUpperCase()]) {
+      await assert.rejects(f.adapter.call(command, { session_id: id }, { deadlineAt: Date.now() + 500 }), { code: 'INVALID_SESSION_ID' });
+    }
+  }
+  assert.equal(f.fake.calls.length, 3);
 });
 await check('absolute deadline reaches the fake transport', async () => {
   const f = await fixture();
@@ -46,6 +54,25 @@ for (const [state, code, change] of [
     assert.equal(f.fake.calls.length, 0);
   });
 }
+await check('legacy unscoped coordinator reconciliation is rejected before dispatch', async () => {
+  const f = await fixture(); let invoked = false;
+  assert.throws(() => createOwnedPieTransport({
+    projectContext: f.context, connectionManager: f.cm, verifyOwnedHost: () => ({}),
+    reconcile: () => { invoked = true; },
+  }), /reconcileOwnedSession/);
+  assert.equal(invoked, false); assert.equal(f.fake.calls.length, 0);
+});
+await check('cleanup proof must match the dispatched UUID and ownership epoch', async () => {
+  for (const wrong of [{ session_id: 'another' }, { ownership_epoch: 'another' }]) {
+    const f = await fixture({ reconcile: args => ({
+      owned: true, stopped: true, pendingOperationsDrained: true, session_id: args.session_id, ownership_epoch: args.ownership_epoch, ...wrong,
+    }) });
+    f.fake.on('start_pie_owned', () => { throw new Error('socket lost'); });
+    await assert.rejects(call(f, 'start_pie'));
+    await assert.rejects(f.adapter.reconcile(new Error('socket lost'), Date.now() + 1000), { code: 'PIE_RECONCILIATION_UNVERIFIED' });
+    assert.equal(f.adapter.state, 'locked'); assert.equal(f.context.getInFlightMutationCount(), 1);
+  }
+});
 for (const envelope of [
   wireError('PIE_NOT_RUNNING'),
   { success: false, error: 'stopped', code: 'PIE_NOT_RUNNING' },
@@ -71,7 +98,7 @@ for (const response of [null, {}, { status: 'success' }, { status: 'success', re
 }
 for (const command of ['start_pie', 'stop_pie']) {
   await check(`${command} timeout locks calls and retains mutation despite late reply`, async () => {
-    const f = await fixture(); const pending = deferred(); f.fake.on(command, () => pending.promise);
+    const f = await fixture(); const pending = deferred(); f.fake.on(command + '_owned', () => pending.promise);
     await assert.rejects(call(f, command, 30), { code: 'PIE_DEADLINE_EXCEEDED' });
     assert.equal(f.adapter.state, 'locked'); assert.equal(f.context.getInFlightMutationCount(), 1);
     await assert.rejects(f.context.detachProject(), { code: 'IN_FLIGHT_MUTATION_BLOCKED' });
@@ -84,17 +111,17 @@ for (const command of ['start_pie', 'stop_pie']) {
   });
   await check(`${command} preserves transport timeout when readiness also disappears`, async () => {
     const f = await fixture(); const original = new TcpTransportError('RESPONSE_TIMEOUT', 55558, { timeoutMs: 1 });
-    f.fake.on(command, () => { f.context.refreshEditorProcesses([]); throw original; });
+    f.fake.on(command + '_owned', () => { f.context.refreshEditorProcesses([]); throw original; });
     await assert.rejects(call(f, command), error => error === original);
     assert.equal(f.adapter.state, 'locked');
   });
   await check(`${command} readiness loss after successful dispatch is ambiguous`, async () => {
-    const f = await fixture(); f.fake.on(command, () => { f.context.setDeployReadiness({ state: 'stale' }); return success({ requested: true }); });
+    const f = await fixture(); f.fake.on(command + '_owned', () => { f.context.setDeployReadiness({ state: 'stale' }); return success({ requested: true }); });
     await assert.rejects(call(f, command), { code: 'DEPLOY_STALE' });
     assert.equal(f.adapter.state, 'locked');
   });
   await check(`${command} malformed acknowledgement is ambiguous`, async () => {
-    const f = await fixture(); f.fake.on(command, {});
+    const f = await fixture(); f.fake.on(command + '_owned', {});
     await assert.rejects(call(f, command), { code: 'PIE_INVALID_ENVELOPE' });
     assert.equal(f.adapter.state, 'locked');
   });
@@ -104,15 +131,15 @@ await check('readiness loss after a read cannot return stale success', async () 
   await assert.rejects(call(f), { code: 'EDITOR_IDENTITY_UNKNOWN' });
 });
 await check('typed rejected start releases mutation without ambiguity', async () => {
-  const f = await fixture(); f.fake.on('start_pie', wireError('ALREADY_RUNNING'));
-  await assert.rejects(call(f, 'start_pie'), { code: 'ALREADY_RUNNING' });
+  const f = await fixture(); f.fake.on('start_pie_owned', wireError('PIE_SESSION_CONFLICT'));
+  await assert.rejects(call(f, 'start_pie'), { code: 'PIE_SESSION_CONFLICT' });
   assert.equal(f.context.getInFlightMutationCount(), 0); assert.equal(f.adapter.state, 'open');
 });
 await check('concurrent adapter calls are rejected before dispatch', async () => {
-  const f = await fixture(); const gate = deferred(); f.fake.on('start_pie', () => gate.promise);
+  const f = await fixture(); const gate = deferred(); f.fake.on('start_pie_owned', () => gate.promise);
   const pending = call(f, 'start_pie'); await nextTurn();
   await assert.rejects(call(f, 'stop_pie'), { code: 'PIE_ADAPTER_BUSY' });
-  gate.resolve(success({ requested: true, mode: 'viewport' })); await pending;
+  gate.resolve(success({ session_id: sessionId, ownership_epoch: testEpoch, state: 'active', owned: true, editor_busy: true, requested: true, mode: 'viewport' })); await pending;
   assert.equal(f.fake.calls.length, 1);
 });
 await check('queue expiry prevents a late start dispatch', async () => {
@@ -120,7 +147,7 @@ await check('queue expiry prevents a late start dispatch', async () => {
   const blocker = f.cm.send('tcp-55558', 'block', {}, { skipCache: true });
   await assert.rejects(call(f, 'start_pie', 30), { code: 'PIE_DEADLINE_EXCEEDED' });
   gate.resolve(success({})); await blocker; await nextTurn();
-  assert.equal(f.fake.callsFor('start_pie').length, 0); assert.equal(f.context.getInFlightMutationCount(), 0);
+  assert.equal(f.fake.callsFor('start_pie_owned').length, 0); assert.equal(f.context.getInFlightMutationCount(), 0);
 });
 await check('queue readiness loss prevents dispatch', async () => {
   const f = await fixture(); const gate = deferred(); f.fake.on('block', () => gate.promise);
@@ -128,7 +155,7 @@ await check('queue readiness loss prevents dispatch', async () => {
   const pending = call(f, 'start_pie'); await nextTurn(); f.context.setDeployReadiness({ state: 'stale' });
   gate.resolve(success({})); await blocker;
   await assert.rejects(pending, { code: 'DEPLOY_STALE' });
-  assert.equal(f.fake.callsFor('start_pie').length, 0);
+  assert.equal(f.fake.callsFor('start_pie_owned').length, 0);
 });
 await check('queue time reduces the actual wire timeout', async () => {
   const f = await fixture(); const gate = deferred(); f.fake.on('block', () => gate.promise);
@@ -164,18 +191,18 @@ await check('late reconciliation reply never unlocks or closes timed-out adapter
 });
 for (const command of ['start_pie', 'stop_pie']) {
   await check(`${command} unknown typed server error still locks the adapter`, async () => {
-    const f = await fixture(); f.fake.on(command, wireError('GAME_THREAD_TIMEOUT'));
+    const f = await fixture(); f.fake.on(command + '_owned', wireError('GAME_THREAD_TIMEOUT'));
     await assert.rejects(call(f, command), { code: 'GAME_THREAD_TIMEOUT' });
     assert.equal(f.adapter.state, 'locked');
   });
   await check(`${command} empty result object is an ambiguous acknowledgement`, async () => {
-    const f = await fixture(); f.fake.on(command, success({}));
+    const f = await fixture(); f.fake.on(command + '_owned', success({}));
     await assert.rejects(call(f, command), { code: 'PIE_INVALID_ENVELOPE' });
     assert.equal(f.adapter.state, 'locked');
   });
 }
 await check('forced project change during start locks the original adapter', async () => {
-  const f = await fixture(); f.fake.on('start_pie', async () => {
+  const f = await fixture(); f.fake.on('start_pie_owned', async () => {
     await f.context.detachProject({ force_generation_change: true });
     return success({ requested: true, mode: 'viewport' });
   });
@@ -265,4 +292,11 @@ await check('verification deadline error object is preserved', async () => {
   await assert.rejects(f.adapter.verifyOwnedHost(oracle, Date.now() + 1000), error => error === original);
   assert.equal(f.adapter.state, 'locked');
 });
+
+await check('successful start requires a session-scoped reconciliation proof', async () => {
+  const f = await fixture({ reconcile: async () => ({ owned: true, stopped: true, pendingOperationsDrained: true }) });
+  await call(f, 'start_pie');
+  await assert.rejects(f.adapter.reconcile(new Error('interrupted'), Date.now() + 1000), { code: 'PIE_RECONCILIATION_UNVERIFIED' });
+});
+
 process.exitCode = t.summary();

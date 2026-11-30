@@ -20,6 +20,9 @@ import { resolveEngineRoot } from './engine-fixtures.mjs';
 import { parseAutomationReport, reportExitCode, reportProblems, summarizeReport, NativeReportError } from './native-test-report.mjs';
 import { loadTestProfile, collectSourceState, collectFixtureIdentity, validateExecution } from './execution-manifest.mjs';
 import { readProjectTargets } from './project-targets.mjs';
+import { iniPort, TRANSPORT_FILES } from './project-transport.mjs';
+import { unattendedPrivacyArg } from './prepare-fixture-host.mjs';
+import { configureFailureEvidence, prepareFailureEvidence, recordNativeFailure, recordNativeLaunch } from './native-failure-evidence.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -40,6 +43,11 @@ export function parseRunnerArgs(argv) {
     else if (a === '--filter') out.filter = argv[++i];
     else if (a === '--timeout-ms') out.timeoutMs = parseInt(argv[++i], 10);
     else if (a === '--report-dir') out.reportDir = argv[++i];
+    else if (a === '--failure-evidence-dir') {
+      const value = argv[++i];
+      if (!value || value.startsWith('--')) throw new Error('--failure-evidence-dir needs a fresh private directory');
+      out.failureEvidenceDir = value;
+    }
     else if (a === '--extra-arg') {
       if (i + 1 >= argv.length) throw new Error('--extra-arg needs a value (an argument for UnrealEditor-Cmd)');
       out.extraArgs.push(argv[++i]);
@@ -112,7 +120,10 @@ export function applyExtraArgs(standardArgs, extraArgs) {
   return args;
 }
 
-export function buildEditorCommand({ engineRoot, uprojectPath, filter, reportDir, extraArgs = [] }) {
+export function buildEditorCommand({ engineRoot, uprojectPath, filter, reportDir, rendered = false, extraArgs = [] }) {
+  if (rendered && extraArgs.some(arg => /^[-/]nullrhi$/i.test(arg))) {
+    throw new Error('Rendered native qualification requires a rendering device. Remove the NullRHI override.');
+  }
   return {
     // Forward-slash join, not node:path's join(): engineRoot and uprojectPath
     // are repo-convention forward-slash paths (see project-identity.mjs
@@ -124,7 +135,9 @@ export function buildEditorCommand({ engineRoot, uprojectPath, filter, reportDir
       `-ExecCmds=Automation RunTests ${filter};Quit`,
       '-TestExit=Automation Test Queue Empty',
       `-ReportExportPath=${reportDir}`,
-      '-unattended', '-nopause', '-nosplash', '-nullrhi', '-NoSound', '-nop4', '-log', '-stdout', '-FullStdOutLogOutput',
+      '-unattended', '-nopause', '-nosplash', rendered ? '-RenderOffscreen' : '-nullrhi',
+      '-NoSound', '-nop4', '-stdout', '-FullStdOutLogOutput',
+      unattendedPrivacyArg,
     ], extraArgs),
   };
 }
@@ -154,10 +167,11 @@ export function nativePortAvailable(port = 55558) {
 export async function main(argv, { runner = createProcessRunner({ defaultOutputLimitBytes: 8 * 1024 * 1024 }), env = process.env, listEditors = listEditorProcesses, portAvailable = nativePortAvailable } = {}) {
   const args = parseRunnerArgs(argv);
   if (args.help) {
-    console.log('Usage: run-native-tests.bat [--profile <name>] [--test-profile <name>] [--target <alias>] [--uproject <path>] [--engine-root <path>] [--filter <prefix>] [--timeout-ms <n>] [--report-dir <dir>] [--dry-run] [--extra-arg <value>]...');
+    console.log('Usage: run-native-tests.bat [--profile <name>] [--test-profile <name>] [--target <alias>] [--uproject <path>] [--engine-root <path>] [--filter <prefix>] [--timeout-ms <n>] [--report-dir <dir>] [--failure-evidence-dir <new-private-dir>] [--dry-run] [--extra-arg <value>]...');
     return 0;
   }
   const testProfile = args.testProfile ? loadTestProfile(args.testProfile) : null;
+  const requireRenderer = testProfile?.capabilities?.includes('rendered') ?? false;
   if (testProfile && (testProfile.runner !== 'native' || testProfile.suites.length !== 1 || testProfile.suites[0].name !== 'native')) throw new Error('--test-profile must select a native profile with one native suite');
   const expectedNames = testProfile ? testProfile.suites.flatMap(suite => suite.cases) : null;
   // A required profile chooses its own complete filter unless explicitly overridden.
@@ -165,9 +179,33 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
   const sourceState = testProfile ? collectSourceState(REPO_ROOT) : null;
   const fixtureIdentity = testProfile ? collectFixtureIdentity(REPO_ROOT, testProfile.fixturePaths) : null;
   const reportDir = args.reportDir ? resolve(args.reportDir) : mkdtempSync(join(tmpdir(), 'uemcp-native-'));
+  const indexPath = join(reportDir, 'index.json');
+  const profileReceipt = join(reportDir, 'execution-evidence.json');
+  const reservation = join(reportDir, 'native-invocation.json');
+  // Reserve once before preflight can write a replacement receipt. This also
+  // prevents concurrent required runs from scoring each other's index.
+  if (!args.dryRun && (existsSync(reservation) || existsSync(profileReceipt))) {
+    console.error(`[ERROR] REPORT_PREEXISTING: use a fresh --report-dir; previous results preserved at ${reportDir}`);
+    return 4;
+  }
+  if ((testProfile || args.failureEvidenceDir) && !args.dryRun) {
+    try {
+      if (existsSync(indexPath)) {
+        console.error(`[ERROR] REPORT_PREEXISTING: existing report at ${indexPath}`);
+        return 4;
+      }
+      mkdirSync(reportDir, { recursive: true });
+      writeFileSync(reservation, JSON.stringify({ startedAt: new Date().toISOString(), pid: process.pid }) + '\n', { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      console.error(`[ERROR] REPORT_PREEXISTING: use a fresh --report-dir; previous results preserved at ${reportDir}`);
+      return 4;
+    }
+  }
   let started = Date.now();
   let result = { status: 'not_started', exitCode: null };
   let parsed = { tests: [] };
+  let capture = null, launchedProject, launchedPlugin;
   function finish(exitCode, problems = []) {
     if (testProfile && !args.dryRun) {
       const evidence = {
@@ -175,6 +213,8 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
         sourceState, fixtureIdentity,
         suites: [{ name: 'native', state: exitCode === 0 ? 'passed' : 'failed', cases: parsed.tests.map(test => ({
           name: test.path, state: test.state === 'Success' && test.hasFullPath && !test.errors.length && !test.skips.length ? 'passed' : 'failed',
+          ...(test.errors.length ? { errors: test.errors } : {}),
+          ...(requireRenderer ? { renderers: test.renderers } : {}),
         })) }],
         editor: { status: result.status, exitCode: result.exitCode },
         startedAt: new Date(started).toISOString(), completedAt: new Date().toISOString(),
@@ -188,9 +228,15 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
       evidence.problems = problems;
       evidence.exitCode = exitCode;
       mkdirSync(reportDir, { recursive: true });
-      writeFileSync(join(reportDir, 'execution-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
+      writeFileSync(profileReceipt, JSON.stringify(evidence, null, 2) + '\n', { flag: 'wx' });
     }
     for (const problem of problems) console.error(`[ERROR] ${problem}`);
+    if (capture && exitCode !== 0) {
+      try {
+        recordNativeFailure(capture, { result, exitCode, problems, project: launchedProject, pluginDll: launchedPlugin, reportDir });
+        console.error(`[EVIDENCE] First failure: ${join(capture.dir, 'failure.json')}`);
+      } catch (error) { console.error(`[ERROR] Failure evidence incomplete in ${capture.dir}: ${error.message}`); }
+    }
     if (!testProfile && !args.reportDir && exitCode === 0) rmSync(reportDir, { recursive: true, force: true });
     return exitCode;
   }
@@ -203,7 +249,9 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
     if (!engineRoot) { console.error(`[ERROR] no engine root: set UE_ENGINE_ROOT or pass --engine-root (EngineAssociation=${uproject.EngineAssociation})`); return finish(2, ['native preflight failed']); }
     const dll = join(dirname(uprojectPath), 'Plugins', 'UEMCP', 'Binaries', 'Win64', 'UnrealEditor-UEMCP.dll');
     if (!existsSync(dll)) { console.error(`[ERROR] plugin DLL not built: ${dll} (run Build.bat; verify-deploy.bat reports NEEDS-BUILD)`); return finish(2, ['native preflight failed']); }
-    const command = buildEditorCommand({ engineRoot, uprojectPath, filter: args.filter, reportDir, extraArgs: args.extraArgs });
+    const command = buildEditorCommand({ engineRoot, uprojectPath, filter: args.filter, reportDir,
+      rendered: requireRenderer, extraArgs: args.extraArgs });
+    if (args.failureEvidenceDir) configureFailureEvidence(args.failureEvidenceDir, command, reportDir);
     console.log(`Target : ${uprojectPath}${target.targetAlias ? ` (${target.targetAlias})` : ''}`);
     console.log(`Engine : ${engineRoot}`);
     console.log(`Filter : ${args.filter}`);
@@ -214,15 +262,24 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
     if (testProfile && editors.some(editor => !editor.uprojectPath || normalizeComparisonPath(editor.uprojectPath) === normalizeComparisonPath(uprojectPath))) {
       console.error('[ERROR] required native run refuses an existing editor for this project or an editor with unknown project identity'); return finish(2, ['existing or unidentified editor']);
     }
-    if (!testProfile && editors.length > 0) console.warn(`[WARN] ${editors.length} UnrealEditor process(es) running; the headless instance will share port 55558 with them.`);
-    if (testProfile && !await portAvailable()) { console.error('[ERROR] required native run refuses occupied or unavailable port 55558'); return finish(2, ['occupied or unavailable port 55558']); }
-    // Required runs must own a new report; timestamp slack alone can accept a
-    // previous invocation completed within the same filesystem clock tick.
-    const indexPath = join(reportDir, 'index.json');
-    if (testProfile && existsSync(indexPath)) {
-      return finish(4, [`REPORT_PREEXISTING: required run refuses existing report at ${indexPath}`]);
+    if (!testProfile && editors.length > 0) console.warn(`[WARN] ${editors.length} other editor process(es) detected during optional native run.`);
+    if (testProfile) {
+      const override = command.args.find(arg => /^[-/]UEMCPTcpPort=/i.test(arg));
+      const configured = override?.slice(override.indexOf('=') + 1);
+      if (override && (!/^\d+$/.test(configured) || Number(configured) < 1 || Number(configured) > 65535)) {
+        return finish(2, ['invalid native TCP port override']);
+      }
+      const ini = join(dirname(uprojectPath), TRANSPORT_FILES[0]);
+      const port = override ? Number(configured) : (existsSync(ini) && iniPort(readFileSync(ini, 'utf8'), 'UEMCP', 'TcpPort')) || 55558;
+      if (!await portAvailable(port)) return finish(2, [`occupied or unavailable port ${port}`]);
     }
     started = Date.now();
+    if (args.failureEvidenceDir) {
+      capture = prepareFailureEvidence(args.failureEvidenceDir, command);
+      launchedProject = uprojectPath;
+      launchedPlugin = dll;
+      recordNativeLaunch(capture, { command, reportDir, started, filter: args.filter, engineRoot, pluginDll: dll });
+    }
     // process-runner: run(executable, args, { cwd, env, timeoutMs, outputLimitBytes, stdin })
     // resolves { status: 'exited' | 'timed_out' | 'spawn_failed' | ..., exitCode, signal, stdout, stderr }.
     // executable and cwd must be absolute paths.
@@ -239,8 +296,8 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
       return finish(4, [`${e.code}: ${e.message}`]);
     }
     for (const line of summarizeReport(parsed)) console.log(line);
-    const problems = reportProblems(parsed, { expectedNames, editorResult: result });
-    return finish(reportExitCode(parsed, { expectedNames, editorResult: result }), problems);
+    const requirements = { expectedNames, editorResult: result, requireRenderer };
+    return finish(reportExitCode(parsed, requirements), reportProblems(parsed, requirements));
   } catch (error) {
     return finish(2, [`native runner error: ${error.message}`]);
   }

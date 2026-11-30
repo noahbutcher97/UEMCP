@@ -10934,6 +10934,7 @@ function createProcessRunner({
         let stderrDiscardedBytes = 0;
         const result2 = (status, exitCode = null, signal = null) => ({
           status,
+          pid: child?.pid ?? null,
           exitCode,
           signal,
           stdout: Buffer.concat(stdoutChunks).toString("utf8"),

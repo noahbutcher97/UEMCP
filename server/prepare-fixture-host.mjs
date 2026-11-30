@@ -16,8 +16,13 @@ const json = path => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''
 
 // Shared with explicit author/export commands. Source-verified for UE 5.3/5.6;
 // the canonical host config defines the isolated graph and safe fallback roots.
+export const unattendedPrivacyArg = '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False,[/Script/UnrealEd.AnalyticsPrivacySettings]:bSendUsageData=False';
+
 export const ownedHostEngineArgs = Object.freeze([
   '-nowrite', '-ddc=UEMCPOwnedDDC', '-NoDDCCleanup',
+  '-UDPMESSAGING_TRANSPORT_ENABLE=False',
+  '-DisablePlugins=Fab',
+  unattendedPrivacyArg,
   '-ini:Engine:[Zen]:AutoLaunch=False,[Zen.ConnectExisting]:HostName=127.0.0.1,[Zen.ConnectExisting]:Port=0',
 ]);
 

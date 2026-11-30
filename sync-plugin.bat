@@ -128,7 +128,7 @@ REM --- Auto-register project codenames into NDA forbidden-tokens block-list ---
 REM Mirrors setup-uemcp.bat — sync-plugin.bat is the other universal entry
 REM point where new projects enter UEMCP's deployment surface, so any new
 REM .uproject this script touches must also auto-register its codename.
-REM Idempotent + sorted dedup; skips generic UE / version-folder names.
+REM Idempotent; skips generic UE and version-folder names.
 REM See setup-uemcp.bat for full rationale + standing NDA-scope policy.
 for %%I in ("!UPROJECT_DIR!\..") do set "PARENT_DIR_FULL=%%~fI"
 if "!PARENT_DIR_FULL:~-1!"=="\" set "PARENT_DIR_FULL=!PARENT_DIR_FULL:~0,-1!"
@@ -140,15 +140,9 @@ if errorlevel 1 (
   goto :codename_reg_done
 )
 echo Registering project codenames in NDA forbidden-tokens block-list...
-REM CMD-quoting: nest a DisableDelayedExpansion scope so `!` (JS not-op) and
-REM `^` (JS regex anchor) inside the node -e body are literal during CMD's
-REM scan. See setup-uemcp.bat for full rationale.
+REM Keep project names literal as the shared registrar receives them.
 setlocal DisableDelayedExpansion
-set "TOKENS_PATH="
-for /f "usebackq delims=" %%G in (`git -C "%UEMCP_PATH%" rev-parse --git-path info/forbidden-tokens 2^>nul`) do set "TOKENS_PATH=%%G"
-if not defined TOKENS_PATH set "TOKENS_PATH=%UEMCP_PATH%\.git\info\forbidden-tokens"
-set "CANDIDATES=%PROJECT_NAME%|%PARENT_DIR_NAME%"
-node -e "const f=require('fs'),p=require('path');const tp=process.env.TOKENS_PATH;const cs=(process.env.CANDIDATES||'').split('|').filter(Boolean);const sl=new Set(['engine','ue5','unrealprojects','unrealengine','plugins','source','content','config','saved','game','unrealeditor','intermediate','binaries','deriveddatacache','programs','restricted','platforms','editor','build','target','public','private','default','local','staged','cooked','tools','batchfiles','fixture','fixtures','uemcpfixture','uemcp-fixture']);const sr=/^\d+(\.\d+)*$/;const hd=['# .git/info/forbidden-tokens - NDA codenames for this checkout.','# Per-checkout (under .git/), never tracked or pushed. Edit freely.','#','# Format: literal substrings (case-insensitive) by default; lines starting','# with regex: prefix use extended regex.','','# Target-project codenames (NDA-protected)'];let ph=null,ex=[],er=[];try{f.mkdirSync(p.dirname(tp),{recursive:true});}catch(e){}if(f.existsSync(tp)){const ls=f.readFileSync(tp,'utf8').split(/\r?\n/);if(ls.length&&ls[ls.length-1]==='')ls.pop();let bs=false;const hb=[];for(const l of ls){const t=l.trim();if(!bs){if(t===''||t.startsWith('#')){hb.push(l);continue;}bs=true;}if(t===''||t.startsWith('#'))continue;if(t.startsWith('regex:')){er.push(t);continue;}ex.push(t);}if(hb.length>0)ph=hb;}if(!ph)ph=hd;const seen=new Set(ex.map(l=>l.toLowerCase()));const add=[];for(const cR of cs){const c=(cR||'').trim();if(!c)continue;if(sr.test(c)){console.log('SKIP-VERSION: '+c);continue;}if(sl.has(c.toLowerCase())){console.log('SKIP-GENERIC: '+c);continue;}if(seen.has(c.toLowerCase())){console.log('Already registered: '+c);continue;}seen.add(c.toLowerCase());add.push(c);console.log('Added '+c+' to forbidden-tokens');}if(add.length>0){const all=[...ex,...add];const ds=new Set();const ded=[];for(const l of all){const k=l.toLowerCase();if(!ds.has(k)){ds.add(k);ded.push(l);}}ded.sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase()));const out=[...ph,...ded];if(er.length>0){out.push('');out.push(...er);}const tmp=tp+'.uemcp-tmp';f.writeFileSync(tmp,out.join('\n')+'\n','utf8');f.renameSync(tmp,tp);}"
+node "%UEMCP_PATH%\server\register-deployment-codenames.mjs" "%UEMCP_PATH%" "%PROJECT_NAME%" "%PARENT_DIR_NAME%"
 set "REG_EXIT=%errorlevel%"
 endlocal & set "REG_EXIT=%REG_EXIT%"
 if not "!REG_EXIT!"=="0" (

@@ -19,6 +19,30 @@ under test into the new stage. Record the host and plugin revisions separately.
 
 ## Stage a fresh host
 
+For fixture lifetime changes, use the [ownership inventory](fixture-ownership.md) to identify the caller, the references it borrows, the ordinary release point and the corresponding early-exit case.
+
+### Run the fixture lifetime profiles
+
+The `native-fixture-lifetime` profile exercises ownership, interrupted setup and the capture refusal with NullRHI. Use `native-fixture-lifetime-rendered` on a Win64 host with a working renderer for capture, interruption and a borrowed toolkit. It selects offscreen rendering and requires all three full test names to pass. Add `native-fixture-lifetime-rigvm` on engines that provide `RigVMRuntimeAsset.h`. Run each through the owned host's `--native --test-profile <name>` entry. Each invocation writes its own execution receipt. Named profiles fingerprint the checkout at launch and again at exit. While one is running, put progress notes in the allocated run journal or an ignored local report. Record which engine, plugin build and renderer produced the results.
+
+When adding a fixture, identify what its caller owns before setup and after teardown in the [ownership inventory](fixture-ownership.md). Register its real caller case in the applicable [test profile](../server/fixtures/test-profiles.json), update the [inventory check](../server/test-native-fixture-lifetime.mjs) and stage any new C++ files through the owned host source list. For a fixture exercised by an external caller, record that caller alongside its sources. Include an interrupted or borrowed-owner case when that transition can occur. The ordinary server rotation reconciles native test and fixture-module sources, including headers and subdirectories, with their ownership dispositions and staging list. It also checks that profiles select the expected cases. Unreal must run the cases to establish behavior.
+
+For the host module's Chooser authoring on UE 5.8 and later, run `native-fixture-lifetime-chooser` before provisioning the saved Chooser corpus in a fresh owned host. This case occupies one destination with a caller-held unsaved montage, exercises the real multi-asset author, and checks for unintended packages after refusal and GC.
+
+### Preserve the first failed native run
+
+With the owned host built, add `--report-dir <fresh-report>` and `--failure-evidence-dir <fresh-private-directory>` to the normal `server/run-native-tests.mjs` invocation. Keep both paths inside the allocated run. The runner records the engine, effective command, editor log and process outcome even when the editor exits before writing an automation index. On failure it preserves the available index, bounded output, and new fatal crash records matching the project, crash identity and spawned editor PID. A retry needs fresh output paths. Keep the failed run until its diagnostic receipt and relevant artifacts have been verified.
+
+Evidence collection preserves the caller's dump settings. `launch.json` records whether the editor was asked for a full dump. Before enabling full-memory collection, establish where the engine writes and sends its crash reports. On installed Win64 UE 5.3.2 the unattended reporter can submit reports, and opting out can suppress dump generation. On a recurrence inspect the actual saved dump's memory coverage and module symbol identities before attributing a write. Keep private logs, dumps and matching binaries out of shared receipts.
+
+The owned runtime, standalone native runner, evaluation commandlets and D57 commandlet gate pass explicit opt-outs for unattended bug reports and analytics. Verify their presence in the effective arguments. A private project directory alone leaves machine paths and account identifiers visible to the editor. For deliberate fault diagnostics, establish local containment before process start that prevents the reporter from sending, including during early startup before Unreal reads its configuration. Verify containment with a harmless process test. Keep any exception required for local dump generation inside that verified launch.
+
+Owned fixtures also disable Fab and UDP Messaging. On this workstation, Fab initialized Epic Online Services and the editor logged successful SDK configuration requests during normal startup. The Windows Job used for crash-reporter containment limits child processes. Enforcing loopback-only traffic for the editor itself requires a network boundary that permits the local MCP transports.
+
+On Win64 the native runner writes the editor log, stdout and the automation report. On UE 5.3.2, adding `--extra-arg -log` also opened a Windows console host. For a launch limited to one process, use the default logging flags and a detached launcher, and check the Windows Job's lifetime process count after the editor exits.
+
+### Allocate the stage
+
 From the repository root, allocate the task directory once. Enter the coordinator
 and revision in its `RUN.md` and share the returned path with the workers. The
 example uses a checkout at `\src\UEMCP` and a separate `\Scratch\UEMCP`
@@ -303,8 +327,11 @@ The separate `native-owned-component-edit` profile requires exactly:
 - `UEMCP.OwnedComponentEdit.LiveValuesAndErrors`
 - `UEMCP.OwnedComponentEdit.ExternalTransactionUndoRedo`
 - `UEMCP.OwnedComponentEdit.RejectedEditPreservesPriorUndo`
+- `UEMCP.OwnedComponentEdit.FixtureExternalOwner`
+- `UEMCP.OwnedComponentEdit.FixtureInterruptedEdit`
+- `UEMCP.OwnedComponentEdit.FixturePartialSetup`
 
-Each case creates a unique unsaved Actor Blueprint under `/Game/__UEMCPTests/`
+The edit cases create a unique unsaved Actor Blueprint under `/Game/__UEMCPTests/`
 with an `OwnedScene` component template, dispatches the real registry command,
 and reads the live template again. Error coverage checks missing fields, missing
 component/property, short vectors and wrong vector JSON type against prior state.
@@ -332,7 +359,7 @@ node server/prepare-fixture-host.mjs --output-root <fresh-owned-stage> --native 
 The wrapper supplies the owned runtime/DDC configuration and delegates to
 `run-native-tests.mjs`; do not bypass those staging and lifecycle checks.
 
-All three full paths must succeed with zero errors and a successful process exit.
+All six full paths must succeed with zero errors and a successful process exit.
 Retain the source identity, build evidence and exported native report together.
 Offline success or C++ source registration alone is not native execution evidence.
 

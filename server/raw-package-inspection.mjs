@@ -6,7 +6,14 @@ import { Cursor, parseSummary, PKG_FILTER_EDITOR_ONLY, PKG_UNVERSIONED_PROPERTIE
 export async function readPackageInspection(projectRoot, args, checkAttachment = () => {}) {
   if (args.max_pins !== undefined && (args.kind !== 'rigvm' || !Number.isInteger(args.max_pins) ||
       args.max_pins < 1 || args.max_pins > 4096)) throw new Error('max_pins requires rigvm and an integer from 1 to 4096.');
-  const bytes = await readInspectionSource(projectRoot, args);
+  let bytes;
+  try {
+    bytes = await readInspectionSource(projectRoot, args);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const folder = args.asset_path.slice(0, args.asset_path.lastIndexOf('/'));
+    throw Object.assign(new Error(`Saved package ${args.asset_path} was not found. Use query_asset_registry with path_prefix "${folder}" to find the package name.`), { code: 'ENOENT' });
+  }
   checkAttachment();
   const summary = parseSummary(new Cursor(bytes));
   const cookedFlag = 0x200;

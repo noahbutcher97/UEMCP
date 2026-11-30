@@ -137,6 +137,7 @@ export const TOOLSET_TIPS = deepFreeze({
     core: [
       'Create and map Enhanced Input assets here. Bind one to a pawn with find_graph_actions on its EventGraph followed by place_graph_action.',
       'start_pie accepts mode: "viewport" (default), "standalone" (new process), "new_window" (in-process). Async request - IsPlaySessionInProgress may not flip immediately.',
+      'For automation, generate a fresh lowercase UUID and call get_pie_ownership with that session_id. Keep the ID and returned ownership_epoch across reconnects. Pass both session_id and expected_ownership_epoch to start_pie and stop_pie. Read get_pie_ownership with the same pair after a lost reply. An editor plugin without ownership support must be upgraded to use this workflow.',
       'stop_pie returns {was_running, requested_stop} - success means the request was issued, not that teardown completed. PIE teardown is async and may leave references briefly.',
       'execute_console_command runs against PlayWorld if PIE is active, else editor world. Commands like "stat fps" need PIE; "listassets *" works editor-side.',
       'is_pie_running is a snapshot query - volatile across calls (skip cache).',

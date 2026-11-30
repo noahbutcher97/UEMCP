@@ -113,11 +113,11 @@ const INT_MAX_ELEMENTS = 65_536;
 const SCALAR_ELEMENT_READERS = new Map([
   ['IntProperty',        (cur) => cur.readInt32()],
   ['Int8Property',       (cur) => cur.readInt8()],
-  ['Int16Property',      (cur) => cur.readInt32()], // matches top-level int16 slot
+  ['Int16Property',      (cur) => cur.readInt16()],
   ['Int64Property',      (cur) => cur.readInt64AsNumber()],
   ['UInt16Property',     (cur) => cur.readUInt16()],
   ['UInt32Property',     (cur) => cur.readUInt32()],
-  ['UInt64Property',     (cur) => cur.readInt64AsNumber()],
+  ['UInt64Property',     (cur) => cur.readUInt64AsNumber()],
   ['FloatProperty',      (cur) => cur.readFloat()],
   ['DoubleProperty',     (cur) => cur.readDouble()],
   ['BoolProperty',       (cur) => cur.readUInt8() !== 0],
@@ -270,7 +270,11 @@ function withBoundedContainerCursor(cur, tag, reader) {
   }
   const bounded = new Cursor(cur.buf.subarray(start, start + tag.size));
   try {
-    return reader(bounded);
+    const result = reader(bounded);
+    if (Array.isArray(result) && bounded.remaining() !== 0) {
+      return { __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch };
+    }
+    return result;
   } finally {
     cur.seek(start + bounded.tell());
   }
@@ -322,6 +326,15 @@ function readMapPropertyBody(cur, tag, names, opts) {
   const valueType = valueTypeParams?.name ?? null;
   if (!keyType || !valueType) {
     return { __unsupported__: true, reason: CONTAINER_REASONS.mapTypeParamsMissing };
+  }
+  // Legacy tags omit the enum identity of each byte property. An enumerated
+  // byte is stored as an FName, so the boundary between key and value is unknown.
+  if (count && opts.legacyPropertyTags && (keyType === 'ByteProperty' || valueType === 'ByteProperty')) {
+    return {
+      __unsupported__: true,
+      reason: keyType === 'ByteProperty' ? CONTAINER_REASONS.mapKeyTypeUnsupported : CONTAINER_REASONS.mapValueTypeUnsupported,
+      detail: 'legacy ByteProperty without enum identity',
+    };
   }
   if (keyType === 'StructProperty') {
     return { __unsupported__: true, reason: CONTAINER_REASONS.structKeyMap };

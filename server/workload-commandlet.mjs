@@ -3,7 +3,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync } f
 import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createProcessRunner, terminateProcessTree } from './deployment/process-runner.mjs';
-import { prepareOwnedHostRuntime } from './prepare-fixture-host.mjs';
+import { prepareOwnedHostRuntime, unattendedPrivacyArg } from './prepare-fixture-host.mjs';
 
 async function digest(path) {
   const hash = createHash('sha256');
@@ -38,7 +38,7 @@ export async function runWorkloadCommandlet({ project, output, env = process.env
   const hostParent = dirname(root);
   const runtime = owned
     ? prepareOwnedHostRuntime({ outputRoot: hostParent, engineRoot: engine, env })
-    : { env, args: ['-UserDir=' + join(output, 'User')] };
+    : { env, args: ['-UserDir=' + join(output, 'User'), unattendedPrivacyArg] };
   const args = [project, '-run=' + commandlet, ...parameters, '-EvaluationOwner=' + process.pid,
     '-unattended', '-nullrhi', '-nosound', '-nop4', '-NoShaderCompile', '-NoLiveCoding', '-stdout',
     '-FullStdOutLogOutput', '-abslog=' + join(output, 'evaluation.log'), ...runtime.args];

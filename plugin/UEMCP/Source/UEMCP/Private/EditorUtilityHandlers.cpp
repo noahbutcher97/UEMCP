@@ -3,6 +3,7 @@
 
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
+#include "HandlerCommon.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -10,15 +11,18 @@
 #include "Editor.h"
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "HAL/FileManager.h"
 #include "EditorUtilityBlueprint.h"
 #include "EditorUtilityWidgetBlueprint.h"
 #include "IPythonScriptPlugin.h"
 #include "LoadAssetPIESafe.h"
 #include "Logging/LogMacros.h"
 #include "Misc/PackageName.h"
+#include "Misc/PackagePath.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Modules/ModuleManager.h"
+#include "ObjectTools.h"
 #include "UObject/Class.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -113,6 +117,25 @@ namespace UEMCP
 				PackageName.LeftInline(DotIdx);
 			}
 			return PackageName;
+		}
+
+		// Unreal counts deleted UObjects before its separate package-file cleanup.
+		// A retry can therefore miss in the asset registry while the original file survives.
+		bool VerifyFixturePackageRemoved(const FString& LocalBase, TSharedPtr<FJsonObject>& Response)
+		{
+			for (int32 Index = 0; Index < EPackageExtensionCount; ++Index)
+			{
+				const auto Extension = static_cast<EPackageExtension>(Index);
+				if (Extension == EPackageExtension::Unspecified || Extension == EPackageExtension::EmptyString ||
+					Extension == EPackageExtension::Custom) continue;
+				if (IFileManager::Get().FileExists(*(LocalBase + LexToString(Extension))))
+				{
+					BuildErrorResponse(Response, FString::Printf(TEXT("The fixture package still has a %s file. Cleanup is pending."), LexToString(Extension)),
+						TEXT("FIXTURE_DELETE_INCOMPLETE"));
+					return false;
+				}
+			}
+			return true;
 		}
 
 		/** Default trash-folder destination for a soft-deleted asset. */
@@ -657,7 +680,7 @@ namespace UEMCP
 		// Every successful delete (soft or hard) is logged via LogUEMCPSecurity for
 		// audit trail.
 
-		void HandleDeleteAssetSafe(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse)
+		void DeleteAssetSafe(const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse, bool bRequireUnreferenced)
 		{
 			if (!Params.IsValid())
 			{
@@ -672,11 +695,29 @@ namespace UEMCP
 			}
 
 			bool bForce        = false;
+			FString ExpectedEpoch;
+			if (bRequireUnreferenced && (!Params->TryGetStringField(TEXT("expected_ownership_epoch"), ExpectedEpoch) ||
+				!IsCurrentPieEpoch(ExpectedEpoch) || !GEditor || GEditor->IsPlaySessionRequestQueued() ||
+				GEditor->IsPlaySessionInProgress() || GEditor->IsPlayingOnLocalPCSession() || GEditor->PlayWorld))
+			{
+				BuildErrorResponse(OutResponse, TEXT("Fixture cleanup requires the original idle editor"), TEXT("FIXTURE_SCOPE_CHANGED"));
+				return;
+			}
 			bool bPermanent    = false;
 			bool bMoveToTrash  = true;  // Default: soft-delete to /Game/_Deleted/
 			Params->TryGetBoolField(TEXT("force"),         bForce);
 			Params->TryGetBoolField(TEXT("permanent"),     bPermanent);
 			Params->TryGetBoolField(TEXT("move_to_trash"), bMoveToTrash);
+
+			const FString PackageName = PackageNameOnly(AssetPath);
+			FString FixtureBase;
+			if (bRequireUnreferenced && (!bPermanent || !bForce || !PackageName.StartsWith(TEXT("/Game/")) ||
+				!FPackageName::IsValidLongPackageName(PackageName) ||
+				!FPackageName::TryConvertLongPackageNameToFilename(PackageName, FixtureBase)))
+			{
+				BuildErrorResponse(OutResponse, TEXT("Fixture retirement requires an explicit permanent delete of a mounted /Game asset."), TEXT("BAD_PARAMS"));
+				return;
+			}
 
 			// Row 5 of the matrix: refuse permanent without explicit force sentinel.
 			if (bPermanent && !bForce)
@@ -689,6 +730,7 @@ namespace UEMCP
 
 			if (!UEditorAssetLibrary::DoesAssetExist(AssetPath))
 			{
+				if (bRequireUnreferenced && !VerifyFixturePackageRemoved(FixtureBase, OutResponse)) return;
 				BuildErrorResponse(OutResponse,
 					FString::Printf(TEXT("Asset not found: %s"), *AssetPath),
 					TEXT("ASSET_NOT_FOUND"));
@@ -698,11 +740,10 @@ namespace UEMCP
 			// Dependency check — block on referencers unless force:true.
 			FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
-			const FString PackageName = PackageNameOnly(AssetPath);
 			TArray<FName> Referencers;
 			AssetRegistry.GetReferencers(FName(*PackageName), Referencers);
 
-			if (Referencers.Num() > 0 && !bForce)
+			if (Referencers.Num() > 0 && (!bForce || bRequireUnreferenced))
 			{
 				TArray<TSharedPtr<FJsonValue>> RefArr;
 				for (FName R : Referencers)
@@ -718,11 +759,24 @@ namespace UEMCP
 				// 4-arg overload we delegate to the helper instead, keeping
 				// envelope-shape divergence away from per-handler code.
 				BuildErrorResponse(OutResponse,
-					FString::Printf(TEXT("Asset has %d referencer(s); pass force:true to delete anyway"),
-						Referencers.Num()),
+					bRequireUnreferenced ? TEXT("Fixture asset is referenced by a saved package. Both must be preserved.") :
+						FString::Printf(TEXT("Asset has %d referencer(s); pass force:true to delete anyway"), Referencers.Num()),
 					TEXT("ASSET_HAS_DEPENDENCIES"),
 					Detail);
 				return;
+			}
+
+			if (bRequireUnreferenced)
+			{
+				UObject* Asset = UEMCP::LoadAssetPIESafe<UObject>(AssetPath);
+				bool bReferenced = false, bUndo = false;
+				if (Asset) ObjectTools::GatherObjectReferencersForDeletion(Asset, bReferenced, bUndo);
+				if (!Asset || bReferenced || bUndo)
+				{
+					BuildErrorResponse(OutResponse, TEXT("Loaded references or undo history could not be cleared safely. The fixture asset was retained."),
+						TEXT("ASSET_HAS_DEPENDENCIES"));
+					return;
+				}
 			}
 
 			TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
@@ -747,9 +801,8 @@ namespace UEMCP
 
 			if (bPermanent)
 			{
-				// Hard delete via UEditorAssetLibrary. Refuses to delete loaded-in-memory
-				// assets that have outstanding references; force:true here means the
-				// caller accepts that outcome.
+				// The public force operation can replace outstanding references. Fixture
+				// callers must pass both saved and in-memory reference checks above.
 				const bool bDeleted = UEditorAssetLibrary::DeleteAsset(AssetPath);
 				if (!bDeleted)
 				{
@@ -757,6 +810,15 @@ namespace UEMCP
 						FString::Printf(TEXT("Hard-delete failed for %s — asset may be loaded or locked"), *AssetPath),
 						TEXT("DELETE_FAILED"));
 					return;
+				}
+				if (bRequireUnreferenced)
+				{
+					if (!VerifyFixturePackageRemoved(FixtureBase, OutResponse)) return;
+					if (UEditorAssetLibrary::DoesAssetExist(AssetPath))
+					{
+						BuildErrorResponse(OutResponse, TEXT("The editor still reports the fixture asset. Cleanup is pending."), TEXT("FIXTURE_DELETE_INCOMPLETE"));
+						return;
+					}
 				}
 				UE_LOG(LogUEMCPSecurity, Warning,
 					TEXT("[UEMCP-DELETE-ASSET] HARD path=%s referencers=%d force=%d"),
@@ -811,6 +873,7 @@ namespace UEMCP
 		Registry.Register(TEXT("save_asset"),                   &HandleSaveAsset);
 		Registry.Register(TEXT("duplicate_asset"),              &HandleDuplicateAsset);
 		Registry.Register(TEXT("rename_asset"),                 &HandleRenameAsset);
-		Registry.Register(TEXT("delete_asset_safe"),            &HandleDeleteAssetSafe);
+		Registry.Register(TEXT("delete_asset_safe"), [](const auto& P, auto& R) { DeleteAssetSafe(P, R, false); });
+		Registry.Register(TEXT("delete_unreferenced_asset"), [](const auto& P, auto& R) { DeleteAssetSafe(P, R, true); });
 	}
 }

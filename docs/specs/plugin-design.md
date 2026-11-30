@@ -108,10 +108,15 @@
 **PIE Control Commands**:
 | Command | Description |
 |---------|-------------|
-| `start_pie` | Launch Play In Editor session |
-| `stop_pie` | End current PIE session |
+| `start_pie` | Launch Play In Editor. A caller can supply a fresh lowercase, hyphenated UUID as `session_id` for an in-process session. |
+| `get_pie_ownership` | Look up a specific request by its `session_id`, including after reconnecting. |
+| `stop_pie` | Supply that UUID to stop only the matching session. Omit it for the legacy global stop. |
 | `execute_console_command` | Run console command in PIE context |
 | `is_pie_running` | Check if PIE is currently active |
+
+An automation client generates its UUID before starting and keeps it until cleanup. First call `get_pie_ownership` with that ID. Pass the returned `ownership_epoch` as `expected_ownership_epoch` on subsequent calls so an editor restart or plugin reload rejects a delayed request. Guarded calls use distinct native commands so an older plugin refuses the operation. The editor compares the request identity on the game thread. A PIE world path or instance number can be reused by a later session.
+
+If the query is missing from the MCP server or the editor rejects it as unknown, upgrade that component before starting automated PIE. Older servers discard unrecognized arguments on the legacy start and stop tools.
 
 **Enhanced Input Commands**:
 | Command | Description |

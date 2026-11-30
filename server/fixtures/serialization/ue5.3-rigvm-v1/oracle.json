@@ -1,0 +1,137 @@
+{
+  "graphs": [
+    {
+      "path": "RigVMModel::",
+      "nodes": [
+        {
+          "name": "Upstream",
+          "pins": [
+            {
+              "path": "Upstream.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Sink",
+          "pins": [
+            {
+              "path": "Sink.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Sink.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "9.5"
+            },
+            {
+              "path": "Sink.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Nested",
+          "pins": []
+        }
+      ],
+      "links": [
+        {
+          "source": "Sink.Result",
+          "target": "Upstream.B"
+        }
+      ]
+    },
+    {
+      "path": "RigVMModel::|Nested",
+      "nodes": [
+        {
+          "name": "Entry",
+          "pins": []
+        },
+        {
+          "name": "Return",
+          "pins": []
+        },
+        {
+          "name": "Inner",
+          "pins": [
+            {
+              "path": "Inner.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Inner.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Inner.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        },
+        {
+          "name": "Upstream",
+          "pins": [
+            {
+              "path": "Upstream.A",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.B",
+              "type": "float",
+              "direction": "INPUT",
+              "default": "0.000000"
+            },
+            {
+              "path": "Upstream.Result",
+              "type": "float",
+              "direction": "OUTPUT",
+              "default": "0.000000"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "source": "Upstream.Result",
+          "target": "Inner.A"
+        }
+      ]
+    },
+    {
+      "path": "FunctionLibrary::",
+      "nodes": [],
+      "links": []
+    }
+  ],
+  "source_sha256": "9fc9b436afedf2f3d0c0ea24faba64551774c7c455b7af62a1df9df2144cbb17",
+  "engine": "5.3.2-29314046+++UE5+Release-5.3"
+}

@@ -19,6 +19,10 @@
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
+#include "ScopedTransaction.h"
+#include "UEMCPFixtureLifetime.h"
+#include "UEMCPTestObject.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPGlobalMaterialDefinitionTest,
 	"UEMCP.MaterialParameters.GlobalDefinitions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -44,6 +48,46 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPAssociatedMaterialParameterTest,
 
 bool FUEMCPAssociatedMaterialParameterTest::RunTest(const FString& Parameters)
 {
+	const bool bRetainForLiveRead = FParse::Param(FCommandLine::Get(), TEXT("UEMCPKeepParameterFixture"));
+	TOptional<UEMCP::Tests::FScopedFixtureHistory> Caller;
+	TStrongObjectPtr<UUEMCPTestObject> Unrelated;
+	int32 Queue = 0, Cursor = 0;
+	if (!bRetainForLiveRead)
+	{
+		if (!TestTrue(TEXT("Idle editor history"), GEditor && GEditor->Trans && !GEditor->Trans->IsActive() && !GUndo)) return false;
+		Caller.Emplace();
+		Unrelated.Reset(NewObject<UUEMCPTestObject>(GetTransientPackage(), NAME_None, RF_Transactional));
+		{
+			FScopedTransaction Edit(NSLOCTEXT("UEMCPTests", "UnrelatedMaterialEdit", "Unrelated material fixture caller edit"));
+			Unrelated->Modify();
+			Unrelated->IntValue = 83;
+		}
+		if (!TestTrue(TEXT("Seed unrelated material caller Redo"), Caller->Get()->Undo())) return false;
+		Queue = Caller->Get()->GetQueueLength();
+		Cursor = Caller->Get()->GetUndoCount();
+	}
+	TStrongObjectPtr<UMaterialInstanceConstant> Owner;
+	TWeakObjectPtr<UMaterialInstanceConstant> ObservedInstance;
+	TWeakObjectPtr<UMaterialExpressionMaterialAttributeLayers> ObservedStack;
+	ON_SCOPE_EXIT
+	{
+		if (Caller.IsSet())
+		{
+			TestEqual(TEXT("Material preserves caller history length"), Caller->Get()->GetQueueLength(), Queue);
+			TestEqual(TEXT("Material preserves caller Undo cursor"), Caller->Get()->GetUndoCount(), Cursor);
+			TestTrue(TEXT("Caller can replay unrelated edit"), Caller->Get()->Redo());
+			TestEqual(TEXT("Caller Redo restores unrelated value"), Unrelated->IntValue, 83);
+			if (!ObservedInstance.IsExplicitlyNull())
+			{
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+				TestTrue(TEXT("Independent owner keeps the instance and its layer stack alive"), ObservedInstance.IsValid() && ObservedStack.IsValid());
+				Owner.Reset();
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+				TestFalse(TEXT("Material instance releases with final owner"), ObservedInstance.IsValid());
+				TestFalse(TEXT("Nested material layer stack releases with final owner"), ObservedStack.IsValid());
+			}
+		}
+	};
 	UMaterial* Material = NewObject<UMaterial>(GetTransientPackage());
 	Material->bUseMaterialAttributes = true;
 	UMaterialExpressionMaterialAttributeLayers* Stack = NewObject<UMaterialExpressionMaterialAttributeLayers>(Material);
@@ -135,6 +179,12 @@ bool FUEMCPAssociatedMaterialParameterTest::RunTest(const FString& Parameters)
 	Material->GetEditorOnlyData()->MaterialAttributes.Connect(0, Stack);
 	Material->UpdateCachedExpressionData();
 	UMaterialInstanceConstant* Instance = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), TEXT("UEMCPParameterTestInstance"));
+	if (!bRetainForLiveRead)
+	{
+		Owner.Reset(Instance);
+		ObservedInstance = Instance;
+		ObservedStack = Stack;
+	}
 	Instance->SetParentEditorOnly(Material);
 	Instance->PostEditChange();
 	const auto Before = UUEMCPMaterialParameterLibrary::GetParameterDetails(Instance, EUEMCPMaterialParameterType::Scalar);
@@ -158,7 +208,7 @@ bool FUEMCPAssociatedMaterialParameterTest::RunTest(const FString& Parameters)
 		Instance, EUEMCPMaterialParameterType::Scalar, TEXT("SharedScalar"), TEXT("LayerParameter"), 99, 1, FLinearColor::Black, nullptr));
 	TestTrue(TEXT("Blend parameter at index zero is writable"), UUEMCPMaterialParameterLibrary::SetParameterValue(
 		Instance, EUEMCPMaterialParameterType::Scalar, TEXT("BlendScalar"), TEXT("BlendParameter"), 0, 0.6f, FLinearColor::Black, nullptr));
-	if (FParse::Param(FCommandLine::Get(), TEXT("UEMCPKeepParameterFixture")))
+	if (bRetainForLiveRead)
 	{
 		Instance->AddToRoot();
 		AddInfo(FString::Printf(TEXT("Retained owned live-test fixture: %s"), *Instance->GetPathName()));
