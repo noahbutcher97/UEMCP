@@ -132,6 +132,33 @@ eq(
   'a differing sourceHash alone does not recommend a nuke'
 );
 
+// Build structure (Source file set, *.Build.cs, UEMCP.uplugin) is the safety
+// net for a plugin change that shipped without a version bump.
+const structurePrior = { ...matchingPrior, structureHash: 'a'.repeat(64) };
+const structureVerdict = compareDeployMarker(structurePrior, { ...incomingV1, structureHash: 'b'.repeat(64) });
+eq(structureVerdict.nukeRecommended, true, 'structure changed at the same version → nuke');
+eq(structureVerdict.reason, 'structure-changed', 'structure changed → reason');
+eq(
+  compareDeployMarker(structurePrior, { ...incomingV1, structureHash: 'a'.repeat(64) }),
+  { nukeRecommended: false, reason: 'version-match' },
+  'same structure and versions → no nuke'
+);
+eq(
+  compareDeployMarker(matchingPrior, { ...incomingV1, structureHash: 'b'.repeat(64) }),
+  { nukeRecommended: false, reason: 'version-match' },
+  'a marker written before structureHash existed → no nuke (the introducing bump forces it)'
+);
+eq(
+  compareDeployMarker(structurePrior, { ...incomingV1, structureHash: null }),
+  { nukeRecommended: false, reason: 'version-match' },
+  'an incoming structure hash that could not be computed → no nuke'
+);
+eq(
+  compareDeployMarker({ ...structurePrior, manifestVersion: '1.0.0' }, { ...incomingV1, structureHash: 'b'.repeat(64) }).reason,
+  'version-changed',
+  'a version change is reported ahead of a structure change'
+);
+
 // ─── markerSyncedAtMs — the classifier's "when was this deployed" input ──
 eq(markerSyncedAtMs(null), null, 'markerSyncedAtMs(null) → null');
 eq(markerSyncedAtMs({}), null, 'marker with no time field → null');
@@ -265,6 +292,8 @@ assertTrue(typeof incoming.sourceCommitSha === 'string', 'sourceCommitSha is str
 assertTrue(typeof incoming.headPluginCommitSha === 'string', 'headPluginCommitSha is string');
 assertTrue(/^[0-9a-f]{64}$/.test(String(incoming.sourceHash)),
   'computeIncomingState hashes the repo plugin tree');
+assertTrue(/^[0-9a-f]{64}$/.test(String(incoming.structureHash)),
+  'computeIncomingState hashes the repo plugin build structure');
 
 // computeIncomingState throws on missing manifest.json — defensive contract
 let threw = false;

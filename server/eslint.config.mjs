@@ -25,6 +25,8 @@
 //   - run-native-tests.mjs            — headless plugin automation runner CLI
 //     (run-native-tests.bat); imported only by its own test, never from the
 //     server path
+//   - check-plugin-version-bump.mjs   — CI plugin-version gate CLI (rotation.yml);
+//     imported only by its own test, never from the server path
 const CLI_ONLY_GLOBS = [
   'test-*.mjs',
   'run-rotation.mjs',
@@ -39,6 +41,7 @@ const CLI_ONLY_GLOBS = [
   'write-mcp-config.mjs',
   'configure-project-ports.mjs',
   'run-native-tests.mjs',
+  'check-plugin-version-bump.mjs',
 ];
 
 export default [
