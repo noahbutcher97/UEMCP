@@ -20,7 +20,7 @@ import { initM5EditorUtilityTools } from './m5-editor-utility-tools.mjs';
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TOOLS_YAML = join(SERVER_DIR, '..', 'tools.yaml');
 const DEFAULT_CLEANUP_DELAYS_MS = [500, 1500, 5000, 15000];
-export const smokeFixtureWireCommands = Object.freeze({
+const smokeFixtureWireCommands = Object.freeze({
   spawn: 'spawn_fixture_actor', inspect: 'inspect_fixture_actor', retire: 'retire_fixture_actor',
   removeAsset: 'delete_unreferenced_asset',
 });
@@ -330,7 +330,8 @@ export async function cleanupWithBackoff(label, fn, {
       log(`CLEAN ${label}: ${JSON.stringify(response)}`);
       return response;
     } catch (err) {
-      if (['PIE_EDITOR_BUSY', 'PIE_OWNERSHIP_EPOCH_CHANGED', 'FIXTURE_SCOPE_CHANGED', 'ASSET_HAS_DEPENDENCIES'].includes(err.code)) throw err;
+      if (['PIE_EDITOR_BUSY', 'PIE_OWNERSHIP_EPOCH_CHANGED', 'FIXTURE_SCOPE_CHANGED', 'ASSET_HAS_DEPENDENCIES',
+        'FIXTURE_DELETE_INCOMPLETE'].includes(err.code ?? err.wireError?.code)) throw err;
       lastError = err;
       log(`CLEAN ${label} retry after ${delay}ms failed: ${err.message}`);
     }

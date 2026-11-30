@@ -41,6 +41,9 @@ class UWorld;
  */
 namespace UEMCP
 {
+	/** True when the supplied token identifies this running editor's PIE ownership epoch. */
+	bool IsCurrentPieEpoch(const FString& Expected);
+
 	/**
 	 * Returns the active editor's world (PIE-aware). Falls back to GWorld if
 	 * GEditor's FWorldContext is unavailable. Identical implementation

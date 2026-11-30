@@ -1,5 +1,6 @@
 // Copyright Noah Butcher. All Rights Reserved.
 #include "OwnedPieHandlers.h"
+#include "HandlerCommon.h"
 
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"

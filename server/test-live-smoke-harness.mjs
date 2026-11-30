@@ -213,6 +213,16 @@ runner.assert(Object.keys(noPIESelector).length === 0, 'PIE selector is empty wi
   await conflict.cleanup();
   runner.assert(!events.includes('borrowed'), 'does not delete a conflicting existing asset');
 
+  let retireCalls = 0;
+  const incomplete = ownership({ cleanupOptions: { delaysMs: [0, 0], log: () => {} } });
+  await incomplete.create('delete_asset_safe', '/Game/StillOnDisk', async () => {}, async () => {
+    ++retireCalls;
+    throw Object.assign(new Error('Package still exists'), { wireError: { code: 'FIXTURE_DELETE_INCOMPLETE' } });
+  });
+  await runner.assertRejects(() => incomplete.cleanup(), /Pending smoke fixtures: \/Game\/StillOnDisk/,
+    'a surviving file remains in the cleanup ledger');
+  runner.assert(retireCalls === 1, 'partial native deletion stops automatic retries');
+
   // Acked and lost starts alike can be replaced by another client or the editor.
   for (const dropped of [false, true]) {
     const scenario = dropped ? 'lost start reply' : 'acknowledged start';
