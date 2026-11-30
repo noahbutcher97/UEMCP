@@ -40,13 +40,53 @@ namespace UEMCP::ChooserInspection
 		Issues.Add(MakeShared<FJsonValueObject>(I));
 	}
 
-	TSharedPtr<FJsonValue> ResultValue(const FInstancedStruct& Entry, FValues& Issues, int32 Row, bool bFallback, int32& TextRemaining)
+	bool OwnsNestedTable(UObject* Root, UObject* Child)
+	{
+		if (!Child || Child == Root || !Child->IsIn(Root) || Child->GetClass() != Root->GetClass()) return false;
+		const auto* RootField = FindFProperty<FObjectProperty>(Child->GetClass(), TEXT("RootChooser"));
+		const auto* Members = FindFProperty<FArrayProperty>(Root->GetClass(), TEXT("NestedObjects"));
+		const auto* Object = Members ? CastField<FObjectProperty>(Members->Inner) : nullptr;
+		if (!RootField || RootField->GetObjectPropertyValue_InContainer(Child) != Root || !Object) return false;
+		FScriptArrayHelper Items(Members, Members->ContainerPtrToValuePtr<void>(Root));
+		if (Items.Num() > 2048) return false;
+		for (int32 I = 0; I < Items.Num(); ++I)
+			if (Object->GetObjectPropertyValue(Items.GetRawPtr(I)) == Child) return true;
+		return false;
+	}
+
+	TSharedPtr<FJsonValue> ResultValue(const FInstancedStruct& Entry, UObject* Root, FValues& Issues, int32 Row, bool bFallback, int32& TextRemaining)
 	{
 		if (!Entry.IsValid()) return MakeShared<FJsonValueNull>();
 		FJson Result = MakeShared<FJsonObject>();
 		const UScriptStruct* Struct = Entry.GetScriptStruct();
 		const FString Type = Struct->GetPathName();
 		Result->SetStringField(TEXT("type"), Type);
+		const bool bNested = Type == TEXT("/Script/Chooser.NestedChooser");
+		if (bNested || Type == TEXT("/Script/Chooser.EvaluateChooser"))
+		{
+			const auto* P = FindFProperty<FObjectProperty>(Struct, TEXT("Chooser"));
+			if (!P || P->PropertyClass != Root->GetClass())
+			{
+				Issue(Issues, TEXT("unsupported_result_type_or_layout"), INDEX_NONE, Row, bFallback);
+				return MakeShared<FJsonValueObject>(Result);
+			}
+			UObject* Target = P->GetObjectPropertyValue_InContainer(Entry.GetMemory());
+			if (!Target) Result->SetField(TEXT("table_path"), MakeShared<FJsonValueNull>());
+			else if (Target->GetClass() != Root->GetClass() || (bNested ? !OwnsNestedTable(Root, Target) : !Target->IsAsset()))
+				Issue(Issues, TEXT("invalid_chooser_reference"), INDEX_NONE, Row, bFallback);
+			else
+			{
+				const FString TablePath = Target->GetPathName();
+				if (!TablePath.StartsWith(TEXT("/Game/")) || TablePath.Len() > FMath::Min(512, TextRemaining))
+					Issue(Issues, TEXT("invalid_chooser_reference"), INDEX_NONE, Row, bFallback);
+				else
+				{
+					Result->SetStringField(TEXT("table_path"), TablePath);
+					TextRemaining -= TablePath.Len();
+				}
+			}
+			return MakeShared<FJsonValueObject>(Result);
+		}
 		FString Asset;
 		bool bSupported = false;
 		if (Type == TEXT("/Script/Chooser.AssetChooser"))
@@ -77,12 +117,12 @@ namespace UEMCP::ChooserInspection
 		return MakeShared<FJsonValueObject>(Result);
 	}
 
-	bool ReadNameBinding(const FInstancedStruct& Column, FJson& Description, int32& TextRemaining)
+	bool ReadBinding(const FInstancedStruct& Column, const TCHAR* ExpectedType, FJson& Description, int32& TextRemaining)
 	{
 		const auto* Input = StructField(Column.GetScriptStruct(), TEXT("InputValue"), FInstancedStruct::StaticStruct()->GetPathName());
 		if (!Input) return false;
 		const auto* Param = Input->ContainerPtrToValuePtr<FInstancedStruct>(Column.GetMemory());
-		if (!Param->IsValid() || Param->GetScriptStruct()->GetPathName() != TEXT("/Script/Chooser.NameContextProperty")) return false;
+		if (!Param->IsValid() || Param->GetScriptStruct()->GetPathName() != ExpectedType) return false;
 		const auto* Binding = StructField(Param->GetScriptStruct(), TEXT("Binding"), TEXT("/Script/Chooser.ChooserPropertyBinding"));
 		if (!Binding) return false;
 		const void* Data = Binding->ContainerPtrToValuePtr<void>(Param->GetMemory());
@@ -106,6 +146,35 @@ namespace UEMCP::ChooserInspection
 		return true;
 	}
 
+	void ReadBoolCells(const FInstancedStruct& Column, int32 Index, TArray<FValues>& RowCells, FValues& Issues)
+	{
+		const auto* Values = FindFProperty<FArrayProperty>(Column.GetScriptStruct(), TEXT("RowValuesWithAny"));
+		const auto* CellType = Values ? CastField<FEnumProperty>(Values->Inner) : nullptr;
+		if (!CellType || !CellType->GetEnum() || CellType->GetEnum()->GetPathName() != TEXT("/Script/Chooser.EBoolColumnCellValue"))
+		{
+			Issue(Issues, TEXT("unsupported_cell_layout"), Index);
+			return;
+		}
+		FScriptArrayHelper Cells(Values, Values->ContainerPtrToValuePtr<void>(Column.GetMemory()));
+		if (Cells.Num() != RowCells.Num()) Issue(Issues, TEXT("cell_count_mismatch"), Index);
+		for (int32 Row = 0; Row < FMath::Min(Cells.Num(), RowCells.Num()); ++Row)
+		{
+			const int64 Raw = CellType->GetUnderlyingProperty()->GetUnsignedIntPropertyValue(Cells.GetRawPtr(Row));
+			const FString Comparison = CellType->GetEnum()->GetNameStringByValue(Raw);
+			if (Comparison != TEXT("MatchFalse") && Comparison != TEXT("MatchTrue") && Comparison != TEXT("MatchAny"))
+			{
+				Issue(Issues, TEXT("unsupported_comparison"), Index, Row);
+				continue;
+			}
+			const FJson Cell = MakeShared<FJsonObject>();
+			Cell->SetNumberField(TEXT("column_index"), Index);
+			Cell->SetStringField(TEXT("comparison"), Comparison);
+			if (Comparison == TEXT("MatchAny")) Cell->SetField(TEXT("value"), MakeShared<FJsonValueNull>());
+			else Cell->SetBoolField(TEXT("value"), Comparison == TEXT("MatchTrue"));
+			RowCells[Row].Add(MakeShared<FJsonValueObject>(Cell));
+		}
+	}
+
 	void ReadColumn(const FInstancedStruct& Col, int32 Index, FValues& Columns, TArray<FValues>& RowCells, FValues& Issues, int32& TextRemaining)
 	{
 		FJson Desc = MakeShared<FJsonObject>();
@@ -117,18 +186,30 @@ namespace UEMCP::ChooserInspection
 		if (const auto* Disabled = Struct ? FindFProperty<FBoolProperty>(Struct, TEXT("bDisabled")) : nullptr)
 			Desc->SetBoolField(TEXT("disabled"), Disabled->GetPropertyValue_InContainer(Col.GetMemory()));
 		else Issue(Issues, TEXT("missing_column_disabled_state"), Index);
-		const auto* Values = StructArray(Struct, TEXT("RowValues"), TEXT("/Script/Chooser.ChooserNameRowData"));
-		if (Type != TEXT("/Script/Chooser.ChooserNameColumn") || !Values)
+		const bool bBool = Type == TEXT("/Script/Chooser.BoolColumn");
+		if (!bBool && Type != TEXT("/Script/Chooser.ChooserNameColumn"))
 		{
 			Issue(Issues, TEXT("unsupported_column_type_or_layout"), Index);
 			return;
 		}
 		Desc->SetStringField(TEXT("on_unresolved_input"), TEXT("pass_all_rows"));
-		if (!ReadNameBinding(Col, Desc, TextRemaining)) Issue(Issues, TEXT("unsupported_or_oversized_input_binding"), Index);
+		const TCHAR* BindingType = bBool ? TEXT("/Script/Chooser.BoolContextProperty") : TEXT("/Script/Chooser.NameContextProperty");
+		if (!ReadBinding(Col, BindingType, Desc, TextRemaining)) Issue(Issues, TEXT("unsupported_or_oversized_input_binding"), Index);
+		if (bBool)
+		{
+			ReadBoolCells(Col, Index, RowCells, Issues);
+			return;
+		}
+		const auto* Values = StructArray(Struct, TEXT("RowValues"), TEXT("/Script/Chooser.ChooserNameRowData"));
+		if (!Values)
+		{
+			Issue(Issues, TEXT("unsupported_cell_layout"), Index);
+			return;
+		}
 		const UScriptStruct* CellType = CastFieldChecked<FStructProperty>(Values->Inner)->Struct;
 		const auto* Op = FindFProperty<FEnumProperty>(CellType, TEXT("Comparison"));
 		const auto* Name = FindFProperty<FNameProperty>(CellType, TEXT("Value"));
-		if (!Op || !Op->GetEnum() || !Name)
+		if (!Op || !Op->GetEnum() || Op->GetEnum()->GetPathName() != TEXT("/Script/Chooser.ENameColumnCellValueComparison") || !Name)
 		{
 			Issue(Issues, TEXT("unsupported_cell_layout"), Index);
 			return;
@@ -180,6 +261,23 @@ namespace UEMCP::ChooserInspection
 			BuildErrorResponse(Out, TEXT("Expected an existing Chooser table at the exact supplied path"), TEXT("ASSET_NOT_FOUND"));
 			return;
 		}
+		UObject* RootTable = Table;
+		FString ObjectPath;
+		if (Params->TryGetStringField(TEXT("object_path"), ObjectPath) && ObjectPath != ObjPath)
+		{
+			if (ObjectPath.Len() > 512 || !ObjectPath.StartsWith(ObjPath + TEXT(":"), ESearchCase::CaseSensitive))
+			{
+				BuildErrorResponse(Out, TEXT("Expected a table owned by the requested package"), TEXT("INVALID_CHOOSER_REFERENCE"));
+				return;
+			}
+			// uemcp-allow-class-resolution: resolve a saved nested table only inside its loaded root.
+			Table = FindObject<UObject>(RootTable, *ObjectPath.Mid(ObjPath.Len() + 1));
+			if (!OwnsNestedTable(RootTable, Table) || Table->GetPathName() != ObjectPath)
+			{
+				BuildErrorResponse(Out, TEXT("The root does not own this nested table"), TEXT("INVALID_CHOOSER_REFERENCE"));
+				return;
+			}
+		}
 		const FString Instanced = FInstancedStruct::StaticStruct()->GetPathName();
 		const auto* Results = StructArray(ChooserClass, TEXT("ResultsStructs"), Instanced);
 		const auto* Cols = StructArray(ChooserClass, TEXT("ColumnsStructs"), Instanced);
@@ -211,13 +309,14 @@ namespace UEMCP::ChooserInspection
 			Row->SetNumberField(TEXT("row_index"), I);
 			Row->SetBoolField(TEXT("disabled"), I < D.Num() && Bool->GetPropertyValue(D.GetRawPtr(I)));
 			Row->SetArrayField(TEXT("cells"), RowCells[I]);
-			Row->SetField(TEXT("result"), ResultValue(*reinterpret_cast<const FInstancedStruct*>(R.GetRawPtr(I)), Issues, I, false, TextRemaining));
+			Row->SetField(TEXT("result"), ResultValue(*reinterpret_cast<const FInstancedStruct*>(R.GetRawPtr(I)), RootTable, Issues, I, false, TextRemaining));
 			RowList.Add(MakeShared<FJsonValueObject>(Row));
 		}
 		FJson Data = MakeShared<FJsonObject>();
-		Data->SetField(TEXT("fallback"), ResultValue(*Fallback->ContainerPtrToValuePtr<FInstancedStruct>(Table), Issues, INDEX_NONE, true, TextRemaining));
+		Data->SetField(TEXT("fallback"), ResultValue(*Fallback->ContainerPtrToValuePtr<FInstancedStruct>(Table), RootTable, Issues, INDEX_NONE, true, TextRemaining));
 		Data->SetNumberField(TEXT("schema_version"), 1);
 		Data->SetStringField(TEXT("asset_path"), Path);
+		Data->SetStringField(TEXT("object_path"), Table->GetPathName());
 		AddInspectionSource(*Data, *Table, Params);
 		Data->SetArrayField(TEXT("columns"), Columns);
 		Data->SetArrayField(TEXT("rows"), RowList);

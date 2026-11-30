@@ -31,6 +31,7 @@ import { open } from 'node:fs/promises';
 import {
   GENERIC_CONTAINER_FALLBACK_REASON,
   PROPERTY_READ_REASON_GROUPS,
+  PropertyReadError,
 } from './property-read-contract.mjs';
 
 // ── Constants ────────────────────────────────────────────────
@@ -1255,7 +1256,7 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
         }
       } catch (err) {
         isUnsupported = true;
-        unsupportedMarker = { reason: PARSER_REASONS.valueReadFailed };
+        unsupportedMarker = err instanceof PropertyReadError ? err.issue : { reason: PARSER_REASONS.valueReadFailed };
       }
     }
 
@@ -1288,6 +1289,13 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
   return { properties, unsupported, propertyCount, truncated, terminated, nodeGuid };
 }
 
+// FPropertyTypeNameBuilder::AddPath stores outers from package to nearest owner.
+// Older tags can carry only the leaf name.
+export function serializedStructPath(type) {
+  if (!type?.name) return null;
+  return type.params?.length ? [...type.params.map(outer => outer.name), type.name].join('.') : type.name;
+}
+
 /**
  * Dispatch a property value based on its type. Returns either the decoded
  * value or a sentinel `{__unsupported__: true, reason}` marker. Exceptions
@@ -1299,8 +1307,9 @@ function dispatchPropertyValue(cur, tag, names, opts) {
     const structName = tag.typeParams?.[0]?.name ?? null;
     // Other handlers rely on the modern native/tagged flag, absent in legacy
     // tags. Keep their existing fallback until their legacy layouts are known.
-    const handler = structName && (!opts.legacyPropertyTags || structName === 'Guid')
-      && opts.structHandlers?.get(structName);
+    const identity = serializedStructPath(tag.typeParams?.[0]);
+    const handler = identity && (!opts.legacyPropertyTags || structName === 'Guid')
+      && opts.structHandlers?.get(identity);
     if (handler) return handler(cur, tag, names, opts);
     // Agent 10.5 tier 3 (D47): unknown struct tagged-fallback.
     // UUserDefinedStruct and engine structs without a registered handler
@@ -1318,7 +1327,7 @@ function dispatchPropertyValue(cur, tag, names, opts) {
       if (opts.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structName);
       return sub.properties;
     }
-    return { __unsupported__: true, reason: PARSER_REASONS.unknownStruct, struct_name: structName };
+    return { __unsupported__: true, reason: PARSER_REASONS.unknownStruct, struct_name: identity };
   }
   if (type === 'ArrayProperty' || type === 'SetProperty' || type === 'MapProperty') {
     const handler = opts.containerHandlers?.get(type);

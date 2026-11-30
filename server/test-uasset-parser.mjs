@@ -1262,6 +1262,34 @@ function writePropertyTypeName(name, params, names) {
   return Buffer.concat(parts);
 }
 
+// Qualified tags with identical leaf names can have entirely different serializers.
+{
+  const names = ['None', 'Value', 'Member', 'Marker', 'Vector', '/Script/Fixture', 'StructProperty',
+    'ArrayProperty', 'MapProperty', 'SetProperty', 'IntProperty'];
+  const intTag = (name, value) => ({ name, typeName: 'IntProperty', size: 4, valueBytes: int32Bytes(value) });
+  const vector = { name: 'StructProperty', params: [{ name: 'Vector', params: [{ name: '/Script/Fixture' }] }] };
+  const tagged = buildTaggedStream([intTag('Member', 37)], names);
+  const options = { structHandlers: buildStructHandlers(), containerHandlers: buildContainerHandlers() };
+  for (const [typeName, params, prefix, element] of [
+    ['StructProperty', vector.params, [], v => v],
+    ['ArrayProperty', [vector], [1], v => v[0]],
+    ['SetProperty', [vector], [0, 1], v => v[0]],
+    ['MapProperty', [{ name: 'IntProperty' }, vector], [0, 1, 11], v => v[0].value],
+  ]) {
+    for (const [flags, body] of [[0, tagged], [8, Buffer.alloc(24)]]) {
+      const valueBytes = Buffer.concat([...prefix.map(int32Bytes), body]);
+      const stream = buildTaggedStream([
+        { name: 'Value', typeName, typeParams: params, size: valueBytes.length, flags, valueBytes },
+        intTag('Marker', 92),
+      ], names);
+      const { properties, terminated } = readTaggedPropertyStream(new Cursor(stream), stream.length, names, options);
+      const correct = flags ? properties.Value.unsupported === true : element(properties.Value)?.Member === 37;
+      runner.assert(terminated && correct && properties.Marker === 92,
+        typeName + ' keeps a foreign Vector ' + (flags ? 'binary body unavailable' : 'reflected member intact'));
+    }
+  }
+}
+
 function graphPinTypeBytes(names) {
   return Buffer.concat([
     writeFName('None', names),  // PinCategory

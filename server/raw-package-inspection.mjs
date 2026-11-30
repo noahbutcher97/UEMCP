@@ -1,7 +1,21 @@
 import { createHash } from 'node:crypto';
-import { parsePropertyReadBuffer } from './offline-core.mjs';
+import { parsePropertyReadBuffer, savedAssetReadError } from './offline-core.mjs';
 import { readInspectionSource } from './saved-inspection-snapshot.mjs';
 import { Cursor, parseSummary, PKG_FILTER_EDITOR_ONLY, PKG_UNVERSIONED_PROPERTIES } from './uasset-parser.mjs';
+import { followChooserTables } from './chooser-table-references.mjs';
+
+function editorSummary(bytes, path) {
+  const summary = parseSummary(new Cursor(bytes));
+  if (summary.packageFlags & (0x200 | PKG_UNVERSIONED_PROPERTIES | PKG_FILTER_EDITOR_ONLY)) {
+    throw new Error('Direct inspection requires a versioned editor package with editor data.');
+  }
+  if (summary.packageName && summary.packageName !== 'None' && summary.packageName !== path) {
+    throw new Error('Saved package identity differs from the requested asset path.');
+  }
+  return summary;
+}
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function readPackageInspection(projectRoot, args, checkAttachment = () => {}) {
   if (args.max_pins !== undefined && (args.kind !== 'rigvm' || !Number.isInteger(args.max_pins) ||
@@ -10,28 +24,53 @@ export async function readPackageInspection(projectRoot, args, checkAttachment =
   try {
     bytes = await readInspectionSource(projectRoot, args);
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    const folder = args.asset_path.slice(0, args.asset_path.lastIndexOf('/'));
-    throw Object.assign(new Error(`Saved package ${args.asset_path} was not found. Use query_asset_registry with path_prefix "${folder}" to find the package name.`), { code: 'ENOENT' });
+    throw savedAssetReadError(error, args.asset_path);
   }
   checkAttachment();
-  const summary = parseSummary(new Cursor(bytes));
-  const cookedFlag = 0x200;
-  if (summary.packageFlags & (cookedFlag | PKG_UNVERSIONED_PROPERTIES | PKG_FILTER_EDITOR_ONLY)) {
-    throw new Error('Direct inspection requires a versioned editor package with editor data.');
-  }
-  if (summary.packageName && summary.packageName !== 'None' && summary.packageName !== args.asset_path) {
-    throw new Error('Saved package identity differs from the requested asset path.');
-  }
+  const summary = editorSummary(bytes, args.asset_path);
   const ctx = parsePropertyReadBuffer(bytes);
-  const payload = args.kind === 'rigvm'
-    ? (await import('./rigvm-package.mjs')).inspectRawRigVM(ctx, args)
-    : (await import('./raw-chooser-inspection.mjs')).assembleRawChooser(ctx, args);
+  const source_sha256 = digest(bytes);
+  let payload;
+  if (args.kind === 'rigvm') {
+    payload = (await import('./rigvm-package.mjs')).inspectRawRigVM(ctx, args);
+  } else {
+    const { openChooserPackage } = await import('./raw-chooser-inspection.mjs');
+    const root = openChooserPackage(ctx, args.asset_path);
+    const packages = new Map([[args.asset_path, root]]);
+    const hashes = new Map([[args.asset_path, source_sha256]]);
+    let remaining = 64 * 1024 * 1024 - bytes.length;
+    payload = await followChooserTables(root(), async (asset_path, objectPath) => {
+      checkAttachment();
+      try {
+        if (!packages.has(asset_path)) {
+          const data = await readInspectionSource(projectRoot, { kind: 'chooser', asset_path }, remaining);
+          remaining -= data.length;
+          editorSummary(data, asset_path);
+          packages.set(asset_path, openChooserPackage(parsePropertyReadBuffer(data), asset_path));
+          hashes.set(asset_path, digest(data));
+        }
+        return packages.get(asset_path)(objectPath);
+      } catch (cause) {
+        const chooserReferenceIssue = cause.code === 'ENOENT' ? 'missing_chooser_package' : 'unavailable_chooser_reference';
+        throw Object.assign(new Error(chooserReferenceIssue, { cause }), { chooserReferenceIssue });
+      }
+    });
+    if (hashes.size > 1) {
+      payload.source_packages = [];
+      for (const [asset_path, hash] of hashes) {
+        checkAttachment();
+        if (digest(await readInspectionSource(projectRoot, { kind: 'chooser', asset_path })) !== hash) {
+          throw new Error('A contributing Chooser package changed during inspection. Retry the read.');
+        }
+        payload.source_packages.push({ asset_path, source_sha256: hash });
+      }
+    }
+  }
   checkAttachment();
   return {
     ...payload,
     origin: 'raw_package',
-    source_sha256: createHash('sha256').update(bytes).digest('hex'),
+    source_sha256,
     package_version: summary.fileVersionUE5,
   };
 }

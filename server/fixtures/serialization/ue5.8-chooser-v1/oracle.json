@@ -1,0 +1,34 @@
+{
+  "engine": "5.8.4-58902052+++UE5+Release-5.8",
+  "data_sha256": "b49082b4f8e382df7abd9fe6d87e4820dfc5a5282f67212fb46fe0bfa564978b",
+  "table_sha256": "8eb5fe0870d49ff1f1dbac41e8bb7fefa366398c38fa43dd1872b14a1b257cc1",
+  "value": [
+    1.125,
+    -2.5,
+    33.75
+  ],
+  "arrayFirst": [
+    -12.0,
+    0.5,
+    7.875
+  ],
+  "arrayText": [
+    "/Script/CoreUObject.Vector(X=-12.000000,Y=0.500000,Z=7.875000)",
+    "/Script/UEMCPFixture.UEMCPFixturePayload(Count=37,Nested=/Script/UEMCPFixture.UEMCPChooserInput(Key=\"Inside\",bEnabled=False))",
+    "None",
+    "/Script/CoreUObject.FilePath(FilePath=\"Authoring/After.txt\")",
+    "/Script/Chooser.BoolContextProperty(Binding=(PropertyBindingChain=(\"bEnabled\"),ContextIndex=0,IsBoundToRoot=False,DisplayName=\"\"))"
+  ],
+  "bindingText": "/Script/Chooser.BoolContextProperty(Binding=(PropertyBindingChain=(\"bEnabled\"),ContextIndex=0,IsBoundToRoot=False,DisplayName=\"\"))",
+  "payloadCount": 47,
+  "payloadNested": [
+    3.75,
+    -1.5,
+    8.125
+  ],
+  "chooserColumnText": "/Script/Chooser.BoolColumn(InputValue=/Script/Chooser.BoolContextProperty(Binding=(PropertyBindingChain=(\"bEnabled\"),ContextIndex=0,IsBoundToRoot=False,DisplayName=\"\")),DefaultRowValue=MatchAny,RowValuesWithAny=(MatchFalse,MatchTrue,MatchAny),bDisabled=False,EditorColumnWidth=200.000000)",
+  "nativeSelectionWithFalseBinding": {
+    "Idle": "/Game/ChooserFixture/Idle.Idle",
+    "Run": "/Game/ChooserFixture/Fallback.Fallback"
+  }
+}

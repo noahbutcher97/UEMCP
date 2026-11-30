@@ -21,6 +21,7 @@
 // wire_type translation via tools.yaml, ConnectionManager.send dispatching.
 
 import { z } from 'zod';
+import { readLiveChooser } from './chooser-table-references.mjs';
 import { graphActionAssetPath } from './graph-action-session.mjs';
 import { isPieSessionId, readPieOwnership } from './pie-ownership.mjs';
 
@@ -443,7 +444,7 @@ export const MENHANCE_SCHEMAS = {
   },
 
   get_chooser_table: {
-    description: 'Inspect live Chooser rows in authored order, name filters, disabled rows, hard or soft asset results and fallback. Unrecognized columns and result types identify partial reads. Use a /Game package path.',
+    description: 'Inspect live Chooser rows, name and bool filters, disabled rows, hard or soft assets, fallback and referenced tables. Embedded and external Choosers retain their object paths. Unknown layouts and reference cycles identify partial reads. Use a /Game package path.',
     structuredErrors: true,
     schema: { asset_path: z.string().startsWith('/Game/').max(512) },
     isReadOp: true,
@@ -860,7 +861,7 @@ function applyToolSpecificValidation(toolName, validated) {
  * @param {import('./connection-manager.mjs').ConnectionManager} connectionManager
  * @returns {Promise<object>}
  */
-export async function executeMenhanceTool(toolName, args, connectionManager, sendGraphAction) {
+export async function executeMenhanceTool(toolName, args, connectionManager, sendGraphAction, sendChooserTable) {
   const def = MENHANCE_SCHEMAS[toolName];
   if (!def) throw new Error(`menhance-tcp-tools: unknown tool "${toolName}"`);
 
@@ -915,6 +916,9 @@ export async function executeMenhanceTool(toolName, args, connectionManager, sen
 
   // FULL-TCP path: wire_type translation + direct dispatch.
   const wireType = MENHANCE_WIRE_MAP[toolName] || toolName;
+  if (toolName === 'get_chooser_table') {
+    return readLiveChooser(sendChooserTable ?? (params => connectionManager.send('tcp-55558', wireType, params, { skipCache: true })), validated);
+  }
   return connectionManager.send('tcp-55558', wireType, validated, { skipCache });
 }
 

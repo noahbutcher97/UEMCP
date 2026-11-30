@@ -1031,6 +1031,11 @@ export async function createUemcpServer(options = {}) {
           return exportInspection(projectContext.identity?.projectRoot, args,
             (tool, params) => readVerifiedInspection(tool, params, generation), () => checkInspectionAttachment(generation));
         }
+        if (name === 'get_chooser_table') {
+          const generation = projectContext.generation;
+          return executeMenhanceTool(name, args, connectionManager, sendGraphAction,
+            params => readVerifiedInspection(name, params, generation));
+        }
         return executeMenhanceTool(name, args, connectionManager, sendGraphAction);
       }
     );

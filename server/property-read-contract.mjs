@@ -32,12 +32,22 @@ export const PROPERTY_READ_REASON_GROUPS = deepFreeze({
     taggedStructTerminatorMissing: 'tagged_struct_terminator_missing',
   },
   structLayouts: {
+    invalidInstanceSpan: 'invalid_instance_span',
     bodyInstanceNativeLayoutUnknown: 'body_instance_native_layout_unknown',
   },
   boundedSubobject: {
     subobjectBudgetExhausted: 'subobject_budget_exhausted',
   },
 });
+
+// Stop the enclosing field when its element boundary is unknown. The next
+// property still has an independent outer tag and can be read normally.
+export class PropertyReadError extends Error {
+  constructor(issue) {
+    super(issue.reason);
+    this.issue = issue;
+  }
+}
 
 export const CONFIGURED_PROPERTY_READ_REASON_CODES = Object.freeze(
   Object.values(PROPERTY_READ_REASON_GROUPS).flatMap(group => Object.values(group)),

@@ -204,12 +204,7 @@ export function resolveAssetDiskPath(projectRoot, assetPath, { engineRoot, env =
 export async function parseAssetHeader(projectRoot, assetPath) {
   const diskPath = resolveAssetDiskPath(projectRoot, assetPath);
 
-  let stats;
-  try {
-    stats = await stat(diskPath);
-  } catch (err) {
-    throw new Error(`Asset not found: ${assetPath} (${err.message})`);
-  }
+  const stats = await readAssetFile(stat, diskPath, assetPath);
 
   const cached = assetCache.entries.get(diskPath);
   if (!shouldRescan(cached, stats.mtimeMs, stats.size, assetCache)) {
@@ -223,7 +218,7 @@ export async function parseAssetHeader(projectRoot, assetPath) {
   }
 
   // Re-parse. Read once, parse summary / names / AR in sequence.
-  const buf = await readFile(diskPath);
+  const buf = await readAssetFile(readFile, diskPath, assetPath);
   const cur = new Cursor(buf);
   const summary = parseSummary(cur);
   const names = readNameTable(cur, summary);
@@ -299,9 +294,22 @@ export function stripPackageIndex(value) {
  */
 export async function parseAssetForPropertyRead(projectRoot, assetPath) {
   const diskPath = resolveAssetDiskPath(projectRoot, assetPath);
-  const stats = await stat(diskPath);
-  const buf = await readFile(diskPath);
+  const stats = await readAssetFile(stat, diskPath, assetPath);
+  const buf = await readAssetFile(readFile, diskPath, assetPath);
   return { diskPath, stats, ...parsePropertyReadBuffer(buf) };
+}
+
+export function savedAssetReadError(error, assetPath) {
+  if (error?.code !== 'ENOENT' || typeof assetPath !== 'string') return error;
+  const folder = assetPath.slice(0, assetPath.lastIndexOf('/'));
+  const hint = assetPath.startsWith('/Game/')
+    ? ` Use query_asset_registry with path_prefix "${folder}" to find the package name.` : '';
+  return Object.assign(new Error(`Asset not found: ${assetPath}.${hint}`), { code: 'ENOENT' });
+}
+
+async function readAssetFile(read, path, assetPath) {
+  try { return await read(path); }
+  catch (error) { throw savedAssetReadError(error, assetPath); }
 }
 
 export function parsePropertyReadBuffer(buf) {

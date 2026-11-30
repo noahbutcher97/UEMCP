@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { parsePropertyReadBuffer } from './offline-core.mjs';
+import { parseAssetHeader, parseAssetForPropertyRead, parsePropertyReadBuffer, savedAssetReadError } from './offline-core.mjs';
 import { executeOfflineTool } from './offline-tools.mjs';
 import { readPackageInspection } from './raw-package-inspection.mjs';
 import { inspectRawRigVM } from './rigvm-package.mjs';
@@ -17,6 +17,15 @@ const byPinPath = (a, b) => a.path.localeCompare(b.path, 'en');
 await t.assertRejects(() => readPackageInspection(fileURLToPath(fixture), {
   asset_path: '/Game/RigChecks/CR_Mistyped', kind: 'rigvm',
 }), /query_asset_registry with path_prefix "\/Game\/RigChecks"/, 'missing package names lead to an offline folder lookup');
+for (const read of [parseAssetHeader, parseAssetForPropertyRead]) {
+  let error;
+  try { await read(fileURLToPath(fixture), '/Game/RigChecks/CR_Mistyped'); }
+  catch (e) { error = e; }
+  t.assert(error?.code === 'ENOENT' && error.message.includes('query_asset_registry with path_prefix "/Game/RigChecks"') &&
+    !error.message.includes(fileURLToPath(fixture)), read.name + ' explains a missing asset using the public path');
+}
+const ioError = Object.assign(new Error('Access denied'), { code: 'EACCES' });
+t.assert(savedAssetReadError(ioError, args.asset_path) === ioError, 'an I/O failure retains its own cause');
 for (const [minor, assetPath] of [
   ['5.3', args.asset_path], ['5.6', '/Game/RigChecks56/CR_Legacy56'],
   ['5.8', '/Game/ReviewFanout/CR_FanoutScopes'], ['5.9', args.asset_path],

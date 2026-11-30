@@ -13,11 +13,12 @@
 #include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectHash.h"
-#if WITH_DEV_AUTOMATION_TESTS
+#include "UObject/UnrealType.h"
 #include "Dom/JsonObject.h"
-#include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonSerializer.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
 #endif
 
 namespace
@@ -100,6 +101,56 @@ namespace
 	UChooserTable* LoadChooserFixture()
 	{
 		return LoadObject<UChooserTable>(nullptr, ChooserObject);
+	}
+
+	bool IsOwnedChooserHost()
+	{
+		FString ManifestText, OutputRoot;
+		TSharedPtr<FJsonObject> Manifest;
+		return FFileHelper::LoadFileToString(ManifestText, *(FPaths::ProjectDir() / TEXT("../host-manifest.json"))) &&
+			FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestText), Manifest) && Manifest &&
+			Manifest->TryGetStringField(TEXT("outputRoot"), OutputRoot) &&
+			FPaths::IsSamePath(OutputRoot / TEXT("host/UEMCPFixture.uproject"), FPaths::GetProjectFilePath());
+	}
+
+	bool IsChooserFixtureObject(const UObject* Object)
+	{
+		return IsValid(Object) && !Object->HasAnyFlags(RF_Transient) &&
+			Object->GetOutermost()->GetName().StartsWith(TEXT("/Game/ChooserFixture/"));
+	}
+
+	UChooserTable* GetFixtureTable(UObject* Object)
+	{
+		UChooserTable* Table = Cast<UChooserTable>(Object);
+		if (!IsChooserFixtureObject(Table)) return nullptr;
+		UChooserTable* Root = Table->GetRootChooser();
+		if (!IsChooserFixtureObject(Root) || !Root->IsAsset() || Root->GetRootChooser() != Root) return nullptr;
+		return Table == Root || (Table->IsIn(Root) && Root->NestedObjects.Contains(Table)) ? Table : nullptr;
+	}
+
+	bool MakeFixtureResult(UChooserTable* Owner, UObject* Target, FInstancedStruct& Result)
+	{
+		if (!IsChooserFixtureObject(Target)) return false;
+		if (Target->IsA<UAnimMontage>() && Target->IsAsset())
+		{
+			Result.InitializeAs<FAssetChooser>();
+			Result.GetMutable<FAssetChooser>().Asset = Target;
+			return true;
+		}
+		UChooserTable* Table = GetFixtureTable(Target);
+		if (!Table) return false;
+		if (Table->IsAsset())
+		{
+			Result.InitializeAs<FEvaluateChooser>();
+			Result.GetMutable<FEvaluateChooser>().Chooser = Table;
+		}
+		else
+		{
+			if (Owner->GetRootChooser() != Table->GetRootChooser()) return false;
+			Result.InitializeAs<FNestedChooser>();
+			Result.GetMutable<FNestedChooser>().Chooser = Table;
+		}
+		return true;
 	}
 }
 #endif
@@ -231,10 +282,20 @@ bool UChooserFixtureLibrary::SetChooserFixtureComparisons()
 FString UChooserFixtureLibrary::EvaluateChooserFixture(FName Key, bool bProvideInput)
 {
 #if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
-	UChooserTable* Table = LoadChooserFixture();
+	return EvaluateChooserFixtureTable(LoadChooserFixture(), Key, false, bProvideInput);
+#else
+	return {};
+#endif
+}
+
+FString UChooserFixtureLibrary::EvaluateChooserFixtureTable(UObject* TableAsset, FName Key, bool bEnabled, bool bProvideInput)
+{
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	UChooserTable* Table = Cast<UChooserTable>(TableAsset);
 	if (!Table) return {};
 	FUEMCPChooserInput Input;
 	Input.Key = Key;
+	Input.bEnabled = bEnabled;
 	FChooserEvaluationContext Context;
 	if (bProvideInput) Context.AddStructParam(Input);
 	FString Result;
@@ -249,6 +310,63 @@ FString UChooserFixtureLibrary::EvaluateChooserFixture(FName Key, bool bProvideI
 #endif
 }
 
+UObject* UChooserFixtureLibrary::CreateEmbeddedChooserFixture(UObject* ParentAsset, FName ChildName)
+{
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	UChooserTable* Parent = GetFixtureTable(ParentAsset);
+	FText Reason;
+	if (!IsOwnedChooserHost() || !Parent || ChildName.IsNone() || !ChildName.IsValidObjectName(Reason) || FindObjectFast<UObject>(Parent, ChildName)) return nullptr;
+
+	UChooserTable* Root = Parent->GetRootChooser();
+	Root->Modify();
+	UChooserTable* Child = NewObject<UChooserTable>(Parent, ChildName, RF_Transactional);
+	Child->RootChooser = Root;
+	Root->AddNestedObject(Child);
+	Root->MarkPackageDirty();
+	return Child;
+#else
+	return nullptr;
+#endif
+}
+
+bool UChooserFixtureLibrary::SetChooserFixtureTableResults(UObject* TableAsset, const TArray<UObject*>& RowTargets, UObject* FallbackTarget)
+{
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	UChooserTable* Table = GetFixtureTable(TableAsset);
+	if (!IsOwnedChooserHost() || !Table) return false;
+	TArray<FInstancedStruct> Rows;
+	FInstancedStruct Fallback;
+	for (UObject* Target : RowTargets)
+		if (!MakeFixtureResult(Table, Target, Rows.AddDefaulted_GetRef())) return false;
+	if (FallbackTarget && !MakeFixtureResult(Table, FallbackTarget, Fallback)) return false;
+
+	Table->Modify();
+	Table->ResultsStructs = MoveTemp(Rows);
+	Table->DisabledRows.Init(false, RowTargets.Num());
+	Table->FallbackResult = MoveTemp(Fallback);
+	Table->Compile(true);
+	Table->MarkPackageDirty();
+	return true;
+#else
+	return false;
+#endif
+}
+
+FString UChooserFixtureLibrary::GetChooserFixturePropertyText(UObject* TableAsset, FName Field)
+{
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	UChooserTable* Table = GetFixtureTable(TableAsset);
+	if (!Table || (Field != TEXT("ResultsStructs") && Field != TEXT("FallbackResult") && Field != TEXT("DisabledRows") &&
+		Field != TEXT("NestedObjects") && Field != TEXT("RootChooser"))) return {};
+	const FProperty* Property = FindFProperty<FProperty>(UChooserTable::StaticClass(), Field);
+	FString Text;
+	if (Property) Property->ExportTextItem_Direct(Text, Property->ContainerPtrToValuePtr<void>(Table), nullptr, Table, PPF_None);
+	return Text;
+#else
+	return {};
+#endif
+}
+
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChooserExistingResult, "UEMCPFixture.Chooser.ExistingResultPreservesCaller",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -256,12 +374,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChooserExistingResult, "UEMCPFixture.Chooser.E
 bool FChooserExistingResult::RunTest(const FString&)
 {
 	// A regression could write an earlier result. Only exercise the public fixed paths in a fresh owned host.
-	FString ManifestText, OutputRoot;
-	TSharedPtr<FJsonObject> Manifest;
-	if (!FFileHelper::LoadFileToString(ManifestText, *(FPaths::ProjectDir() / TEXT("../host-manifest.json"))) ||
-		!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestText), Manifest) || !Manifest ||
-		!Manifest->TryGetStringField(TEXT("outputRoot"), OutputRoot) ||
-		!FPaths::IsSamePath(OutputRoot / TEXT("host/UEMCPFixture.uproject"), FPaths::GetProjectFilePath()))
+	if (!IsOwnedChooserHost())
 	{
 		AddError(TEXT("Chooser collision test requires a staged UEMCP-owned fixture host."));
 		return false;

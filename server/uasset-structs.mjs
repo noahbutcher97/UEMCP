@@ -25,8 +25,8 @@
 //   - FGameplayTagContainer: int32 count + N × FName (native binary, flag 0x08)
 //   - FSoftObjectPath: FName (UE 5.1+ asset path) + FString (sub-path)
 
-import { Cursor, readFNameAtCursor, readTaggedPropertyStream } from './uasset-parser.mjs';
-import { PROPERTY_READ_REASON_GROUPS } from './property-read-contract.mjs';
+import { Cursor, readFNameAtCursor, readTaggedPropertyStream, serializedStructPath } from './uasset-parser.mjs';
+import { PROPERTY_READ_REASON_GROUPS, PropertyReadError } from './property-read-contract.mjs';
 
 const HAS_BINARY_NATIVE = 0x08;
 const CONTAINER_REASONS = PROPERTY_READ_REASON_GROUPS.containers;
@@ -40,16 +40,31 @@ export function supportsInstancedStructLayout(summary) {
 const INSTANCE_TAGGED_TYPES = new Set([
   '/Script/CoreUObject.DirectoryPath', '/Script/CoreUObject.FilePath',
   '/Script/Chooser.ChooserNameColumn', '/Script/Chooser.NameContextProperty',
+  '/Script/Chooser.BoolColumn', '/Script/Chooser.BoolContextProperty',
   '/Script/Chooser.AssetChooser', '/Script/Chooser.SoftAssetChooser',
+  '/Script/Chooser.NestedChooser', '/Script/Chooser.EvaluateChooser',
+]);
+
+const INSTANCE_BINARY_READERS = new Map([
+  ['/Script/CoreUObject.Vector', payload => {
+    if (payload.remaining() !== 24) return null;
+    const vector = readFVectorBinary(payload);
+    return Object.values(vector).every(Number.isFinite) ? vector : null;
+  }],
 ]);
 
 // FInstancedStruct v0 stores the concrete UScriptStruct import and the exact
 // serialized byte count. The concrete type chooses how to serialize its body.
 function readInstance(cur, names, opts) {
   if (!supportsInstancedStructLayout(opts.summary)) throw new Error('Unsupported instanced struct layout');
+  function invalidSpan(declaredSize) {
+    return new PropertyReadError({ reason: STRUCT_LAYOUT_REASONS.invalidInstanceSpan, field_path: opts.fieldPath,
+      declared_size_bytes: declaredSize, remaining_bytes: cur.remaining() });
+  }
+  if (cur.remaining() < 8) throw invalidSpan(null);
   const index = cur.readInt32();
   const size = cur.readInt32();
-  if (size < 0 || size > cur.remaining()) throw new Error('Invalid instanced struct size');
+  if (size < 0 || size > cur.remaining()) throw invalidSpan(size);
   const start = cur.tell();
   const payload = new Cursor(cur.buf.subarray(start, start + size));
   cur.seek(start + size);
@@ -62,16 +77,22 @@ function readInstance(cur, names, opts) {
     return { type, unsupported: true, ...detail };
   };
   const imp = opts.imports?.[-index - 1];
+  const binaryReader = INSTANCE_BINARY_READERS.get(type);
   if (!imp || imp.classPackage !== '/Script/CoreUObject' || imp.className !== 'ScriptStruct' ||
-      !INSTANCE_TAGGED_TYPES.has(type)) return unresolved('unsupported_instance_type');
+      (!binaryReader && !INSTANCE_TAGGED_TYPES.has(type))) return unresolved('unsupported_instance_type');
   if ((opts.instanceDepth ?? 0) >= 16 || size > 1024 * 1024) return unresolved('instance_limit');
+  if (binaryReader) {
+    const value = binaryReader(payload);
+    if (value === null || payload.remaining()) return unresolved('invalid_instance_payload');
+    return { type, value };
+  }
   const value = readTaggedPropertyStream(payload, size, names, { ...opts, instanceDepth: (opts.instanceDepth ?? 0) + 1 });
   if (!value.terminated || value.truncated || payload.remaining() !== 0) return unresolved('invalid_instance_payload');
   return { type, value: value.properties, ...(value.unsupported.length ? { issues: value.unsupported } : {}) };
 }
 
 function isInstanceType(type) {
-  return type?.name === 'InstancedStruct' && type.params?.[0]?.name === '/Script/CoreUObject';
+  return serializedStructPath(type) === '/Script/CoreUObject.InstancedStruct';
 }
 
 function handleInstancedStruct(cur, tag, names, opts) {
@@ -151,12 +172,13 @@ const SCALAR_ELEMENT_READERS = new Map([
  * registered handler — the inner tagged stream is self-describing just like
  * the top-level tier-3 fallback in dispatchPropertyValue.
  */
-function readStructElement(cur, structName, outerFlags, names, opts) {
+function readStructElement(cur, structType, outerFlags, names, opts) {
+  const structName = serializedStructPath(structType);
   const handler = opts?.structHandlers?.get(structName);
   // Native binary requires a known layout. No handler + native = surrender.
   if (outerFlags & HAS_BINARY_NATIVE) {
     if (!handler) return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: structName };
-    const pseudoTag = { flags: outerFlags, size: 0, type: 'StructProperty', typeParams: [{ name: structName, params: [] }] };
+    const pseudoTag = { flags: outerFlags, size: 0, type: 'StructProperty', typeParams: [structType] };
     return handler(cur, pseudoTag, names, opts);
   }
   // Tagged path — element is a sub-stream terminated by "None". We can walk
@@ -168,7 +190,7 @@ function readStructElement(cur, structName, outerFlags, names, opts) {
       flags: outerFlags,
       size: cur.buf.length - cur.tell(),
       type: 'StructProperty',
-      typeParams: [{ name: structName, params: [] }],
+      typeParams: [structType],
     };
     const value = handler(cur, pseudoTag, names, {
       ...opts,
@@ -192,7 +214,7 @@ function readStructElement(cur, structName, outerFlags, names, opts) {
       inner_type: structName,
     };
   }
-  if (opts?.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structName);
+  if (opts?.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structType.name);
   return extractKnownStructFields(structName, sub.properties);
 }
 
@@ -232,18 +254,19 @@ function readArrayElements(cur, outerTag, count, innerTypeParams, names, opts) {
       if (cur.remaining()) return { __unsupported__: true, reason: 'invalid_instance_array_size' };
       return elements;
     }
-    const structName = innerTypeParams[0].params?.[0]?.name ?? null;
+    const structType = innerTypeParams[0].params?.[0];
+    const structName = serializedStructPath(structType);
     if (!structName) {
       return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: '<null>' };
     }
     // Tier 2 (D46): tagged-stream elements walk without a handler; only native
     // binary requires a known layout and fails out here.
-    const hasHandler = opts.structHandlers?.has(structName);
+    const hasHandler = opts.structHandlers?.get(structName);
     if ((outerTag.flags & HAS_BINARY_NATIVE) && !hasHandler) {
       return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: structName };
     }
     for (let i = 0; i < count; i++) {
-      const el = readStructElement(cur, structName, outerTag.flags, names, opts);
+      const el = readStructElement(cur, structType, outerTag.flags, names, opts);
       if (el && el.__unsupported__) {
         // Abort on first unsupported element — cursor likely desynced.
         return { __unsupported__: true, reason: el.reason, inner_type: el.inner_type };
@@ -351,13 +374,13 @@ function readMapPropertyBody(cur, tag, names, opts) {
     if (valueScalarReader) {
       value = valueScalarReader(cur, names, opts);
     } else if (valueType === 'StructProperty') {
-      const valStructName = valueTypeParams.params?.[0]?.name ?? null;
-      if (!valStructName) {
+      const structType = valueTypeParams.params?.[0];
+      if (!structType?.name) {
         return { __unsupported__: true, reason: CONTAINER_REASONS.mapValueStructNameMissing };
       }
-      const el = isInstanceType(valueTypeParams.params?.[0])
+      const el = isInstanceType(structType)
         ? readInstance(cur, names, { ...opts, fieldPath: opts.fieldPath + '[' + i + '].value' })
-        : readStructElement(cur, valStructName, tag.flags, names, opts);
+        : readStructElement(cur, structType, tag.flags, names, opts);
       if (el && el.__unsupported__) {
         return { __unsupported__: true, reason: el.reason, inner_type: el.inner_type };
       }
@@ -808,33 +831,39 @@ function handleFSoftObjectPath(cur, tag, names, opts) {
  * @returns {Map<string, (cur, tag, names, opts) => any>}
  */
 export function buildStructHandlers() {
-  return new Map([
-    ['InstancedStruct',   handleInstancedStruct],
-    ['Vector',            handleFVector],
-    ['Vector2D',          handleFVector2D],
-    ['Vector4',           handleFVector4],
-    ['Rotator',           handleFRotator],
-    ['Quat',              handleFQuat],
-    ['Transform',         handleFTransform],
-    ['LinearColor',       handleFLinearColor],
-    ['Color',             handleFColor],
-    ['Guid',              handleFGuid],
-    ['IntPoint',          handleFIntPoint],
-    ['Box',               handleFBox],
-    ['GameplayTag',       handleFGameplayTag],
-    ['GameplayTagContainer', handleFGameplayTagContainer],
-    ['SoftObjectPath',    handleFSoftObjectPath],
-    ['SoftClassPath',     handleFSoftObjectPath],
-    ['ExpressionInput',        handleFExpressionInput],
-    ['ColorMaterialInput',     handleFColorMaterialInput],
-    ['ScalarMaterialInput',    handleFScalarMaterialInput],
-    ['ShadingModelMaterialInput', handleFShadingModelMaterialInput],
-    ['SubstrateMaterialInput', handleFSubstrateMaterialInput],
-    ['VectorMaterialInput',    handleFVectorMaterialInput],
-    ['Vector2MaterialInput',   handleFVector2MaterialInput],
-    ['MaterialAttributesInput', handleFMaterialAttributesInput],
-    ['BodyInstance',           handleFBodyInstance],
+  const handlers = new Map([
+    ['/Script/CoreUObject.InstancedStruct', handleInstancedStruct],
+    ['/Script/CoreUObject.Vector', handleFVector],
+    ['/Script/CoreUObject.Vector2D', handleFVector2D],
+    ['/Script/CoreUObject.Vector4', handleFVector4],
+    ['/Script/CoreUObject.Rotator', handleFRotator],
+    ['/Script/CoreUObject.Quat', handleFQuat],
+    ['/Script/CoreUObject.Transform', handleFTransform],
+    ['/Script/CoreUObject.LinearColor', handleFLinearColor],
+    ['/Script/CoreUObject.Color', handleFColor],
+    ['/Script/CoreUObject.Guid', handleFGuid],
+    ['/Script/CoreUObject.IntPoint', handleFIntPoint],
+    ['/Script/CoreUObject.Box', handleFBox],
+    ['/Script/CoreUObject.SoftObjectPath', handleFSoftObjectPath],
+    ['/Script/CoreUObject.SoftClassPath', handleFSoftObjectPath],
+    ['/Script/GameplayTags.GameplayTag', handleFGameplayTag],
+    ['/Script/GameplayTags.GameplayTagContainer', handleFGameplayTagContainer],
+    ['/Script/Engine.ExpressionInput', handleFExpressionInput],
+    ['/Script/Engine.ColorMaterialInput', handleFColorMaterialInput],
+    ['/Script/Engine.ScalarMaterialInput', handleFScalarMaterialInput],
+    ['/Script/Engine.ShadingModelMaterialInput', handleFShadingModelMaterialInput],
+    ['/Script/Engine.SubstrateMaterialInput', handleFSubstrateMaterialInput],
+    ['/Script/Engine.VectorMaterialInput', handleFVectorMaterialInput],
+    ['/Script/Engine.Vector2MaterialInput', handleFVector2MaterialInput],
+    ['/Script/Engine.MaterialAttributesInput', handleFMaterialAttributesInput],
+    ['/Script/Engine.BodyInstance', handleFBodyInstance],
   ]);
+  // Unqualified callers and older tags can use a leaf only while it is unique.
+  for (const [path, handler] of [...handlers]) {
+    const name = path.slice(path.lastIndexOf('.') + 1);
+    handlers.set(name, handlers.has(name) ? null : handler);
+  }
+  return handlers;
 }
 
 export {

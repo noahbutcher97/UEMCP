@@ -15,6 +15,9 @@ struct FUEMCPChooserInput
 
 	UPROPERTY()
 	FName Key;
+
+	UPROPERTY(EditAnywhere, Category = "Fixture")
+	bool bEnabled = false;
 };
 
 USTRUCT()
@@ -22,10 +25,10 @@ struct FUEMCPFixturePayload
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Fixture")
 	int32 Count = 0;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Fixture")
 	FInstancedStruct Nested;
 };
 
@@ -34,11 +37,14 @@ class UUEMCPFixtureInstancedAsset : public UDataAsset
 {
 	GENERATED_BODY()
 public:
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Fixture")
 	FInstancedStruct Value;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Fixture")
 	TArray<FInstancedStruct> Values;
+
+	UPROPERTY(EditAnywhere, Category = "Fixture")
+	FUEMCPFixturePayload Payload;
 };
 
 // Test-only author and independent UE evaluator for an owned editor fixture.
@@ -64,4 +70,16 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Fixture")
 	static FString EvaluateChooserFixture(FName Key, bool bProvideInput = true);
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static FString EvaluateChooserFixtureTable(UObject* TableAsset, FName Key, bool bEnabled, bool bProvideInput = true);
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static UObject* CreateEmbeddedChooserFixture(UObject* ParentAsset, FName ChildName);
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static bool SetChooserFixtureTableResults(UObject* TableAsset, const TArray<UObject*>& RowTargets, UObject* FallbackTarget);
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static FString GetChooserFixturePropertyText(UObject* TableAsset, FName Field);
 };

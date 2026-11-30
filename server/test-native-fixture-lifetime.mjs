@@ -68,6 +68,7 @@ const fixtureFiles = checkSources(fixtureModule, [
   'MaterialGraphOracle.cpp', 'MaterialGraphOracle.h', // editor material graph observations
   'VerifyMaterialLifecycleCommandlet.cpp', 'VerifyMaterialLifecycleCommandlet.h', // live and commandlet material callers
   'PhysicsAssetProbe.cpp', 'PhysicsAssetProbe.h', // borrowed world and transient preview component
+  'WorldTickProbe.cpp', 'WorldTickProbe.h', // saved map owns the mover, observer and component during a game tick job
   'UEMCPFixture.cpp', // process-scoped material Remote Control setup
   'UEMCPFixtureEvaluationConfig.h', // saved input borrowed by the evaluation commandlet
 ]);

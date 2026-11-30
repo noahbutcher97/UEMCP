@@ -61,7 +61,7 @@ projects. Historical rationale is retained in the [September notes preserved at 
 | OPS-3 | Published to `origin/main` on 2026-11-27 at `35ab176` | Both UE 5.6 installs and the UE 5.9 preview install passed deployment verification. The owner excluded the UE 5.7 target from this release. |
 | OPS-1 | Verified on one UE 5.9 Preview 2 consumer project, 2026-11-27 | UEMCP 1.0.24 from `bea82ed` loaded on Win64 CL 60738873. Codex CLI 0.172.0 attached to the expected editor. The saved Control Rig Blueprint and Unreal agreed on all four models, 27 nodes and 31 links. A fresh client retrieved a completed 180-step Chaos joint measurement by ID with the matching input package digest. DR-2b records the separate owned runtime asset qualification below. [Owned-host results](../plans/workload-and-inspection-qualification.md) |
 
-The November 27 release and consumer check are complete. Fixture ownership Units 21 through 24 have independent sign-off. The final four-engine matrix passed 425 case executions in 28 editors, including the packaged UE 5.3.2 plugin. DR-2a, EN-33 and DR-3 follow in order. Attribution of the historical UE 5.3.2 crash remains open under the recurrence item above. [Qualification results](../plans/fixture-lifetime-results.md) · [Unit plan](../plans/fixture-lifetime-and-coverage.md)
+The November 27 release and consumer check are complete. The fixture ownership matrix passed 425 case executions in 28 editors, including the packaged UE 5.3.2 plugin. Units 25–29 qualified the selected saved RigVM and Chooser layouts. Unit 30 qualified a registered ticking-world workload on UE 5.9 Preview 2. The remaining EN-33 units cover rendering and workload recovery, followed by DR-3 cooked-package coverage. The historical UE 5.3.2 crash still has an open attribution item above. [Qualification results](../plans/fixture-lifetime-results.md) · [Unit plan](../plans/fixture-lifetime-and-coverage.md)
 
 PR #62's graph edits/connections have verified Undo/Redo and save/restart
 persistence. Function asset allocation is explicitly not undoable, propagation
@@ -158,7 +158,7 @@ establish that an item is still open.
 | ID | Remaining work | Trigger |
 |---|---|---|
 | QA-5 | Qualify registered workloads and direct package inspection on Win64 UE 5.7. Build the plugin on an owned 5.7 host, run the workloads, then compare reads of 5.7-authored RigVM and Chooser assets with Unreal. Record supported layouts and explicit refusals. | A supported project needs 5.7 coverage. The November 27 run had no 5.7 installation. [Engine matrix](../plans/workload-and-inspection-qualification.md#results-by-engine) |
-| EN-33 | Extend headless jobs to a ticking game world or rendered output. Exercise the required mode through a registered workload and verify the resulting world state or rendered frame after reconnecting. | A real job needs behavior beyond the current commandlet, CPU training or fixed-step physics modes. [Workload contract](../specs/evaluation-jobs.md) |
+| EN-33 | The registered ticking game world passed on UE 5.9 Preview 2. Units 31–32 remain open for rendered frame retrieval, interruption and recovery across the added modes. | Verify the rendered artifact and its association with the recovered job. [Workload contract](../specs/evaluation-jobs.md) · [Unit plan](../plans/fixture-lifetime-and-coverage.md#31-produce-a-verifiable-rendered-frame) |
 | EN-1 | Asset-registry min/max size filtering | Asset-size audit workflow. |
 | EN-3 | Compare agent configuration/tool coverage between projects | Recurring infrastructure drift. |
 | EN-5 | Automated YAML parameter declarations versus handler reads | Next schema-drift recurrence or focused maintenance slice. |
@@ -173,7 +173,6 @@ establish that an item is still open.
 | EN-22 | Supplemental editor event push over WebSocket | Measured cache/readiness/progress need; no transport rewrite scheduled. |
 | DR-1 | Offline pin tracing beyond the current supported reader | Workflow pressure with a reliable sidecar/native oracle. |
 | DR-2 | Full-fidelity graph-byte parsing | Architectural change; otherwise explicitly deferred, with editor/sidecar paths preferred. |
-| DR-2a | The saved UE 5.3.2 and 5.6.1 RigVM layouts now match native graph observations. Additional Chooser columns, results, nested Choosers and native struct types remain open. | Qualify each additional type against Unreal on a saved fixture. [RigVM results](../plans/fixture-lifetime-results.md#unit-25--saved-rigvm-models-on-ue-532) · [Previously qualified layouts](../plans/workload-and-inspection-qualification.md#caller-type-and-source-coverage) |
 | DR-3 | Qualify inspection of cooker-produced packages, including stripped, split or unversioned data and IoStore containers. For the required format, compare fields retained by the cooker with the reader's output and identify any unavailable editor data. | A workflow needs inspection of a cooked artifact. Existing rejection tests use controlled changes to editor packages. [Package coverage](../plans/workload-and-inspection-qualification.md#caller-type-and-source-coverage) |
 | Legacy follow-on proposals | Reassess FExpressionInput/FieldPath parsing, int64 VFX report, broad refactor and full 3F scope | Reproduce/define the remaining gap first. A narrow sidecar writer and save hook already exist. |
 
@@ -181,6 +180,7 @@ establish that an item is still open.
 
 | Work | Completion / qualification |
 |---|---|
+| DR-2a · Saved RigVM, Chooser and native struct layouts | Saved RigVM models matched native observations on Win64 UE 5.3.2, 5.6.1, 5.8.4 and 5.9 Preview 2. The two newest engines also qualified Vector and bool bindings, embedded Choosers and external table references. The coverage matrix identifies the tested types and callers. [Qualification](../plans/fixture-lifetime-results.md#unit-29--embedded-and-external-chooser-results) |
 | DR-2b: live RigVM runtime asset inspection | On the Win64 UE 5.9 Preview 2 owned host, Codex read both a `ControlRigRuntimeAsset` and a `ControlRigBlueprint` by their public package paths. An independent Unreal read matched their topology and pin defaults, including an unsaved runtime edit. The generic runtime regression also exercised missing editor data. [Qualification](../plans/workload-and-inspection-qualification.md#live-runtime-rig-inspection) |
 | HY-1: fixture metadata isolation | Fixture-only stdio launcher; production registration remains enabled. Full rotation preserved both codename ledgers and the target registry byte-for-byte. |
 | HY-2: Windows test shell selection | Explicit Git Bash resolution passes with the WSL launcher first on PATH; no environment workaround. |
