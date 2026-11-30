@@ -44,6 +44,10 @@ A supplemental UE 5.3.2 editor ran five individual tests in a chosen order, retu
 
 The final independent review verified every case against its editor log, the packaged and project-built DLL identities, and each rendered case against its executing device and viewport PNG. All 28 editors exited, their Windows Jobs were empty, and the original registry permissions were restored. Unit 24 passed with 425 case executions. The historical UE 5.3.2 crash did not recur.
 
+Follow-up smoke tests changed levels between actor creation and retirement. On UE 5.3.2 the guarded caller preserved a same-named actor in the second level, a replacement in the original level, a Blueprint used by an unsaved actor and an unrelated Undo/Redo entry. A fresh read in the original level reconciled a lost successful retirement reply.
+
+On the integrated UE 5.9 Preview 2 fixture, Unreal reported a successful object deletion while its 2,183-byte package remained on disk. The fixture cleanup command now checks the editor and the mounted package files before acknowledging retirement. Repeating that case returned `FIXTURE_DELETE_INCOMPLETE` and kept the file's original digest. The same editor successfully retired a new unsaved Blueprint and an explicitly saved Blueprint. The saved control's package disappeared from disk.
+
 | Win64 engine and plugin build | Fresh editors | Passing case executions | Rendered viewport |
 | --- | ---: | ---: | --- |
 | UE 5.3.2 CL 29314046, packaged plugin | 8 | 176 | DirectX 11, 488 x 303 |
