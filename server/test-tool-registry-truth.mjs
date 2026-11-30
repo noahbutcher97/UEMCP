@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { REPO_ROOT, TestRunner } from './test-helpers.mjs';
 import {
+  INTERNAL_WIRE_COMMANDS,
   collectCoveredWireCommands,
+  collectUncoveredPluginCommands,
   collectPluginRegisteredCommands,
   collectYamlTools,
   names,
@@ -119,13 +121,13 @@ runner.assert(
   missingNames.join(', '),
 );
 
-const missingWireCoverage = [...registeredPluginCommands]
-  .filter(command => !coveredWireCommands.has(command))
-  .sort();
+const missingWireCoverage = collectUncoveredPluginCommands(registeredPluginCommands, coveredWireCommands, {
+  allowInternal: INTERNAL_WIRE_COMMANDS,
+});
 
 runner.assert(
   missingWireCoverage.length === 0,
-  'plugin TCP commands are covered by a Node wrapper, wire_type, partialRc mapping, or ping',
+  'plugin TCP commands have public coverage or a named internal owner',
   missingWireCoverage.join(', '),
 );
 

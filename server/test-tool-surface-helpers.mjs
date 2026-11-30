@@ -2,6 +2,13 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ToolIndex } from './tool-index.mjs';
 
+export const INTERNAL_WIRE_COMMANDS = new Map([
+  ['spawn_fixture_actor', 'The smoke harness marks an actor in its original level and editor.'],
+  ['inspect_fixture_actor', 'The smoke harness verifies ownership or absence before cleanup.'],
+  ['retire_fixture_actor', 'The smoke harness retires its marked actor in the original level.'],
+  ['delete_unreferenced_asset', 'The smoke harness verifies that its Blueprint can be retired.'],
+]);
+
 const DEFAULT_IGNORED_PLUGIN_SOURCE_FRAGMENTS = [
   'Tests',
   'PropertyHandlerRegistry.cpp',
