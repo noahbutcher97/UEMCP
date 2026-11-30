@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$RunRoot,
     [Parameter(Mandatory)][string]$Output,
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$Apply,
-    [int[]]$OwnerProcessId = @()
+    [ValidateRange(1,2147483647)][int[]]$OwnerProcessId = @(),
+    [System.Collections.IDictionary]$OwnerStartedByUtc = @{}
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,13 +22,19 @@ function Assert-PlainPath([string]$Path) {
 }
 
 function Assert-Inactive {
-    foreach ($ownerId in $OwnerProcessId) {
-        if (Get-Process -Id $ownerId -ErrorAction SilentlyContinue) {
-            throw "Owned process $ownerId is still running: $target"
-        }
-    }
     $reference = [regex]::Escape($target) + '(?=$|[\s"''\\,;])'
-    $processes = Get-CimInstance Win32_Process -Property ProcessId,CommandLine,ExecutablePath
+    $processes = @(Get-CimInstance Win32_Process -Property ProcessId,CreationDate,CommandLine,ExecutablePath)
+    $byId = @{}
+    foreach ($process in $processes) { $byId[[int]$process.ProcessId] = $process }
+    foreach ($ownerId in $ownerIds) {
+        $current = $byId[$ownerId]
+        if (!$current -and !(Get-Process -Id $ownerId -ErrorAction SilentlyContinue)) { continue }
+        # CIM returns microsecond precision. A later start proves PID reuse;
+        # an earlier, equal or unreadable start cannot clear an owner.
+        if ($startBounds.ContainsKey($ownerId) -and $current -and $current.CreationDate -and
+            $current.CreationDate.ToUniversalTime() -gt $startBounds[$ownerId]) { continue }
+        throw "Owned process $ownerId is still running or its start could not be distinguished: $target"
+    }
     foreach ($process in $processes) {
         if ($process.ProcessId -eq $PID) { continue }
         foreach ($value in @($process.CommandLine, $process.ExecutablePath)) {
@@ -37,6 +44,32 @@ function Assert-Inactive {
         }
     }
 }
+
+# New runs record the worker's UTC start time at launch. For older runs a dated
+# receipt proving the worker had already started supplies a conservative upper bound.
+$startBounds = @{}
+foreach ($key in $OwnerStartedByUtc.Keys) {
+    $id = 0
+    if ([string]$key -cnotmatch '^[1-9][0-9]*$' -or ![int]::TryParse([string]$key, [ref]$id) -or $startBounds.ContainsKey($id)) {
+        throw "Invalid or duplicate owner PID: $key"
+    }
+    $value = $OwnerStartedByUtc[$key]
+    if ($value -is [datetime] -and $value.Kind -eq [DateTimeKind]::Utc) { $value = $value.ToString('o') }
+    $utc = [datetime]::MinValue
+    $format = "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'"
+    $style = [Globalization.DateTimeStyles]'AssumeUniversal,AdjustToUniversal'
+    if ($value -isnot [string] -or ![datetime]::TryParseExact($value, $format,
+        [Globalization.CultureInfo]::InvariantCulture, $style, [ref]$utc) -or
+        $utc -le [datetime]::FromFileTimeUtc(0) -or $utc -gt [datetime]::UtcNow) {
+        throw "Expected a recorded UTC start or observation time for owner $id"
+    }
+    # Receipts may truncate a clock to seconds or milliseconds. JSON readers
+    # may then pad it with zeroes. Reserve the entire represented time bucket.
+    $resolution = [long][timespan]::TicksPerSecond
+    while ($utc.Ticks % $resolution) { $resolution = [long]($resolution / 10) }
+    $startBounds[$id] = $utc.AddTicks($resolution - 1)
+}
+$ownerIds = @(@($OwnerProcessId) + @($startBounds.Keys) | Sort-Object -Unique)
 
 function Assert-NoNamedStream([string]$Path) {
     $extra = @(Get-Item -LiteralPath $Path -Stream * -ErrorAction Stop |
@@ -122,6 +155,11 @@ foreach ($part in $parts) {
 Assert-Inactive
 $entries = @(Get-Inventory | Sort-Object -Property path -CaseSensitive)
 $snapshot = [ordered]@{run=$identity.runId; target=$target; entries=$entries}
+if ($ownerIds.Count) {
+    $snapshot.owners = @(foreach ($id in $ownerIds) {
+        if ($startBounds.ContainsKey($id)) { "$id@$($startBounds[$id].ToString('o'))" } else { [string]$id }
+    })
+}
 $json = ConvertTo-Json -InputObject $snapshot -Depth 4 -Compress
 $buffer = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($json))
 try { $preview = (Get-FileHash -InputStream $buffer -Algorithm SHA256).Hash }

@@ -36,7 +36,7 @@ Created $(Get-Date -Format o) from $PSScriptRoot.
 
 Coordinator:
 Worktree and revision:
-Owned processes:
+Owned processes (PID and UTC start time from the process at launch):
 
 | Output | Owner / purpose | Cleanup trigger |
 | --- | --- | --- |

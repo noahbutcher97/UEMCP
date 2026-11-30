@@ -82,7 +82,9 @@ literal path relative to the run. This version can enumerate NTFS streams on
 directories as well as files.
 
 ```powershell
-$preview = ./clear-task-output.ps1 -RunRoot $taskRoot -Output 'ue56/pkg-1'
+$output = Join-Path $engineRun.Name 'pkg-1'
+$cleanup = @{ RunRoot = $taskRoot; Output = $output; OwnerProcessId = $ownerIds; OwnerStartedByUtc = $ownerStarts }
+$preview = ./clear-task-output.ps1 @cleanup
 $preview
 ```
 
@@ -90,10 +92,26 @@ Check its resolved path, byte count and run identity against the run's
 `RUN.md`. Supply the preview ID to apply this retirement:
 
 ```powershell
-./clear-task-output.ps1 -RunRoot $taskRoot -Output 'ue56/pkg-1' -Apply $preview.PreviewId
+./clear-task-output.ps1 @cleanup -Apply $preview.PreviewId
 ```
 
-Pass any still-recorded owner PIDs with `-OwnerProcessId`. The command checks
+Keep the full list of owner PIDs in `$ownerIds` and initialize `$ownerStarts = @{}`
+at launch. For each worker returned by `Start-Process -PassThru`, record
+`$ownerStarts[[string]$worker.Id] = $worker.StartTime.ToUniversalTime().ToString('o')`.
+Keep the mapping with the run's receipts so cleanup can read it after a restart.
+For an ownerless output, use `@()` and `@{}`.
+
+Windows can assign a retired PID to another process. Cleanup accepts that
+reuse only when the current process started strictly after the recorded time.
+For an older PID-only run, a dated original receipt showing that the specific
+worker had already started can supply an upper bound in UTC. The script
+reserves the entire recorded fraction of a second, including when JSON pads
+a timestamp with zeroes. If several workers for an output reused one PID,
+use a bound covering the latest owner. Keep a bare PID if that evidence is
+missing. Looking up a PID at cleanup time identifies its current occupant.
+A matching owner or an unreadable creation time still blocks removal.
+
+The command checks
 visible process paths and opens files exclusively while reading their hashes.
 During apply it keeps each checked file locked until Windows marks that same
 file handle for deletion. Windows also refuses removal of a directory if a new

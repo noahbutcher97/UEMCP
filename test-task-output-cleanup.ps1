@@ -66,14 +66,42 @@ Set-Content -LiteralPath $target -Stream 'receipt' -Value 'retained'
 try { Assert-Refused { & $helper $RunRoot $leaf -Apply $preview.PreviewId } 'Named stream' }
 finally { [IO.File]::Delete($target + ':receipt') }
 Assert-Refused { & $helper $RunRoot $leaf -Apply $preview.PreviewId -OwnerProcessId $PID } 'still running'
+# Use the normal launch-record format, including a read through JSON as on resume.
+$started = (Get-Process -Id $PID).StartTime.ToUniversalTime()
+$ownerRecord = @{ "$PID" = $started.ToString('o') } | ConvertTo-Json | ConvertFrom-Json -AsHashtable
+Assert-Refused { & $helper $RunRoot $leaf -OwnerStartedByUtc $ownerRecord } 'still running'
+foreach ($pattern in "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.fff'Z'") {
+    $rounded = @{ "$PID" = $started.ToString($pattern) } | ConvertTo-Json | ConvertFrom-Json -AsHashtable
+    Assert-Refused { & $helper $RunRoot $leaf -OwnerStartedByUtc $rounded } 'still running'
+}
+$laterObservation = @{ "$PID" = [datetime]::UtcNow.ToString('o') }
+Assert-Refused { & $helper $RunRoot $leaf -OwnerStartedByUtc $laterObservation } 'still running'
+$badRecord = @{ "$PID" = 'yesterday' }
+Assert-Refused { & $helper $RunRoot $leaf -OwnerStartedByUtc $badRecord } 'Expected a recorded UTC'
+# Model a previous occupant of our live PID. The real kernel start of this
+# process is known; the recorded owner was observed before it.
+$previousOwner = @{ "$PID" = $started.AddMinutes(-1).ToString('o') }
+$ownerPreview = & $helper $RunRoot $leaf -OwnerStartedByUtc $previousOwner -OwnerProcessId $PID
+if ($ownerPreview.State -ne 'Preview') { throw 'Recycled PID blocked preview' }
+Assert-Refused { & $helper $RunRoot $leaf -Apply $ownerPreview.PreviewId } 'changed or preview'
 # The worker names an adjacent retry in its arguments without opening either output.
 $workerArgs = '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 90 # ' + $target + '-10"'
 $worker = Start-Process (Get-Command pwsh).Source -ArgumentList $workerArgs -PassThru -WindowStyle Hidden
 try {
     if ((& $helper $RunRoot $leaf).State -ne 'Preview') { throw 'Sibling process blocked preview' }
+    Assert-Refused { & $helper $RunRoot $leaf -OwnerProcessId $worker.Id -OwnerStartedByUtc $previousOwner } 'still running'
 } finally {
     if (!$worker.HasExited) { $worker.Kill(); $worker.WaitForExit() }
     $worker.Dispose()
+}
+$pathWorkerArgs = '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 90 # ' + $target + '"'
+$pathWorker = Start-Process (Get-Command pwsh).Source -ArgumentList $pathWorkerArgs -PassThru -WindowStyle Hidden
+try {
+    $old = @{ ([string]$pathWorker.Id) = $pathWorker.StartTime.ToUniversalTime().AddMinutes(-1).ToString('o') }
+    Assert-Refused { & $helper $RunRoot $leaf -OwnerStartedByUtc $old } 'references'
+} finally {
+    if (!$pathWorker.HasExited) { $pathWorker.Kill(); $pathWorker.WaitForExit() }
+    $pathWorker.Dispose()
 }
 $lock = [IO.File]::OpenRead($sample)
 try { Assert-Refused { & $helper $RunRoot $leaf -Apply $preview.PreviewId } 'being used|access.*file|another process' }
@@ -89,7 +117,7 @@ finally {
 Set-Content $sample 'other'
 Assert-Refused { & $helper $RunRoot $leaf -Apply $preview.PreviewId } 'changed or preview'
 if ((Get-Content $sample) -ne 'other') { throw 'Changed file lost' }
-$fresh = & $helper $RunRoot $leaf
+$fresh = & $helper $RunRoot $leaf -OwnerStartedByUtc $previousOwner
 $scriptAst = (Get-Command $helper).ScriptBlock.Ast
 $open = $scriptAst.Find({
     param($ast)
@@ -113,7 +141,7 @@ $observeHash = Set-PSBreakpoint -Script $helper -Line $hash.Extent.StartLineNumb
     if ($late.created -and $LockedStream -and $Item.FullName -eq $sample) { $late.hashed = $true }
 }
 try {
-    Assert-Refused { & $helper $RunRoot $leaf -Apply $fresh.PreviewId } 'Named stream'
+    Assert-Refused { & $helper $RunRoot $leaf -OwnerStartedByUtc $previousOwner -Apply $fresh.PreviewId } 'Named stream'
     if (!$late.hashed -or (Get-Content -LiteralPath $sample -Stream receipt) -ne 'late fixture receipt' -or
         (Get-Content -LiteralPath $sample) -ne 'other') { throw 'Late stream and its file must survive the final hash check' }
 } finally {
@@ -138,12 +166,12 @@ $probe = Set-PSBreakpoint -Script $helper -Line $mark.Extent.StartLineNumber -Ac
         }
     }
 }
-try { $removed = & $helper $RunRoot $leaf -Apply $fresh.PreviewId }
+try { $removed = & $helper $RunRoot $leaf -OwnerStartedByUtc $previousOwner -Apply $fresh.PreviewId }
 finally { Remove-PSBreakpoint $probe }
 if (!$access.checked -or !$access.sharingViolation) { throw 'File was not locked at the deletion boundary' }
 if ($removed.State -ne 'Removed' -or
     (Test-Path $target) -or (Get-Content $control) -ne 'unchanged') { throw 'Incorrect removal scope' }
-if ((& $helper $RunRoot $leaf -Apply $fresh.PreviewId).State -ne 'Absent') { throw 'Repeat apply failed' }
+if ((& $helper $RunRoot $leaf -OwnerStartedByUtc $previousOwner -Apply $fresh.PreviewId).State -ne 'Absent') { throw 'Repeat apply failed' }
 $rest = & $helper $RunRoot $name
 & $helper $RunRoot $name -Apply $rest.PreviewId | Out-Null
-'PASS: lowercase allocation, cross-volume checkout, preview, changed file, active owner, open handle, junction, outside path, marker protection, late named stream after final hashing, locked deletion, sibling preservation and repeat apply.'
+'PASS: allocation, bounded PID reuse, live and legacy owners, independent path references, owner-bound previews, changed files, open handles, links, markers, named streams, locked deletion, sibling preservation and repeat apply.'
