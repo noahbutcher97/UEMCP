@@ -301,7 +301,7 @@ if errorlevel 1 (
 node "!UEMCP_PATH!\server\sync-plugin-helper.mjs" check "!PLUGIN_DEST!" "!UEMCP_PATH!"
 set "MARKER_EXIT=!errorlevel!"
 if "!MARKER_EXIT!"=="10" (
-  set "NUKE_REASON=manifest/uplugin version changed"
+  set "NUKE_REASON=deploy marker: version or build structure changed"
   goto :marker_check_done
 )
 if not "!MARKER_EXIT!"=="0" (
@@ -368,11 +368,13 @@ if errorlevel 1 (
 echo [SUCCESS] Plugin synced to !PLUGIN_DEST!.
 echo.
 echo ----------------------------------------------------------------------
-echo D61 nuke-rebuild hint (W-L / D138 auto-busts version-change cases):
+echo D61 nuke-rebuild hint (W-L / D138 auto-busts version and structure changes):
 echo.
-echo Version-change cleanup is now AUTOMATIC: when manifest.json version OR
-echo UEMCP.uplugin Version differs from the prior deploy marker, this script
-echo nukes Binaries + Intermediate before xcopy. The marker lives at
+echo Cleanup is AUTOMATIC: when manifest.json version, UEMCP.uplugin Version,
+echo or the build structure - Source file set, *.Build.cs, UEMCP.uplugin -
+echo differs from the prior deploy marker, this script nukes Binaries +
+echo Intermediate before xcopy. Body-only .cpp/.h edits keep the incremental
+echo cache. The marker lives at
 echo   !PLUGIN_DEST!\.uemcp-deploy-marker.json
 echo Use --force-clean to nuke regardless of marker comparison.
 echo.

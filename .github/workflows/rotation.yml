@@ -48,6 +48,21 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
 
+      # CLAUDE.md §Plugin versioning convention, enforced: a change under
+      # plugin/UEMCP/ must bump manifest.json + UEMCP.uplugin. Tree diff against
+      # the PR base (or the pre-push tip), so one shallow fetch is enough.
+      - name: Require a plugin version bump for plugin changes
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit to compare against; skipping."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node server/check-plugin-version-bump.mjs "$BASE_SHA"
+
       - name: Install server deps
         working-directory: server
         run: npm ci

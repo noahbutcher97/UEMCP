@@ -142,3 +142,41 @@ export function hashPluginTree(pluginRoot, fsImpl = DEFAULT_FS) {
   }
   return hash.digest('hex');
 }
+
+/** Files whose bytes decide how UBT builds the module, not just what it compiles. */
+function isBuildDescriptor(rel) {
+  return rel === 'UEMCP.uplugin' || /\.Build\.cs$/.test(rel);
+}
+
+/**
+ * Build-structure identity of a plugin tree: the sorted set of `Source/` file
+ * paths plus the bytes of every `*.Build.cs` and `UEMCP.uplugin`. It changes
+ * when files are added, removed or renamed, or when module/plugin dependencies
+ * change: the cases UBT can under-detect when reusing a cached
+ * Binaries/Intermediate. It deliberately does NOT change on `.cpp`/`.h` body
+ * edits, which UBT rebuilds incrementally; nuking on those would force a full
+ * plugin rebuild on every sync.
+ *
+ * Same hashing discipline as hashPluginTree (length-delimited, CRLF-normalised,
+ * null when anything is unreadable). Paths and descriptor bytes are tagged
+ * separately so a path can never collide with descriptor content.
+ */
+export function hashPluginStructure(pluginRoot, fsImpl = DEFAULT_FS) {
+  const files = collectPluginContentFiles(pluginRoot, fsImpl);
+  if (files === null) return null;
+  const hash = createHash('sha256');
+  for (const rel of files) {
+    if (rel.startsWith('Source/')) hash.update(`P\0${rel}\0`, 'utf8');
+    if (!isBuildDescriptor(rel)) continue;
+    let bytes;
+    try {
+      bytes = fsImpl.readFileSync(join(pluginRoot, ...rel.split('/')));
+    } catch {
+      return null;
+    }
+    const normalized = Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+    hash.update(`D\0${rel}\0${normalized.length}\0`, 'utf8');
+    hash.update(normalized);
+  }
+  return hash.digest('hex');
+}

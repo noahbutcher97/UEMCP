@@ -60,7 +60,7 @@ import {
   listEditorProcesses,
   normalizePath,
 } from './verify-deploy.mjs';
-import { hashPluginTree } from './plugin-content-hash.mjs';
+import { hashPluginTree, hashPluginStructure } from './plugin-content-hash.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -174,8 +174,18 @@ export function writeDeployMarker(pluginDestDir, fields) {
  *     → manifest version OR uplugin Version changed. Cache may be stale due
  *       to new .h/.cpp files or Build.cs dep changes UBT can under-detect.
  *
+ *   { nukeRecommended: true, reason: 'structure-changed', detail: { prior, incoming } }
+ *     → versions match but the build structure (Source/ file set, *.Build.cs,
+ *       UEMCP.uplugin bytes) differs. Catches a plugin change that shipped
+ *       without the version bump CLAUDE.md requires, so a forgotten bump can no
+ *       longer leave a stale cache behind. Compared only when both sides carry a
+ *       structureHash: markers written before this field existed, or a hash that
+ *       could not be computed, fall through to version-match (the version bump
+ *       that introduced the field forces the transitional rebuild).
+ *
  *   { nukeRecommended: false, reason: 'version-match' }
- *     → both versions match. Body-only changes are safe with UBT's BuildId.
+ *     → versions and build structure match. Body-only changes are safe with
+ *       UBT's BuildId, so a differing sourceHash alone never recommends a nuke.
  */
 export function compareDeployMarker(prior, incoming) {
   if (prior === null || prior === undefined) {
@@ -197,6 +207,15 @@ export function compareDeployMarker(prior, incoming) {
     return {
       nukeRecommended: true,
       reason: 'version-changed',
+      detail: { prior, incoming },
+    };
+  }
+  const priorStructure = typeof prior.structureHash === 'string' ? prior.structureHash : null;
+  const incomingStructure = typeof incoming.structureHash === 'string' ? incoming.structureHash : null;
+  if (priorStructure !== null && incomingStructure !== null && priorStructure !== incomingStructure) {
+    return {
+      nukeRecommended: true,
+      reason: 'structure-changed',
       detail: { prior, incoming },
     };
   }
@@ -239,6 +258,9 @@ export function computeIncomingState(repoRoot) {
     // Content identity of the tree being deployed. cliWrite spreads this into
     // the marker, so the marker records what was synced, not only when.
     sourceHash: hashPluginTree(join(repoRoot, 'plugin', 'UEMCP')),
+    // Build-structure identity; compareDeployMarker nukes when it moves even
+    // if the versions did not.
+    structureHash: hashPluginStructure(join(repoRoot, 'plugin', 'UEMCP')),
   };
 }
 
@@ -322,6 +344,10 @@ function cliCheck(pluginDestDir, repoRoot) {
       const i = verdict.detail.incoming || {};
       console.log(`  prior:    manifest=${p.manifestVersion ?? '(?)'} uplugin=${p.upluginVersion ?? '(?)'} versionName=${p.upluginVersionName ?? '(?)'}`);
       console.log(`  incoming: manifest=${i.manifestVersion ?? '(?)'} uplugin=${i.upluginVersion ?? '(?)'} versionName=${i.upluginVersionName ?? '(?)'}`);
+      if (verdict.reason === 'structure-changed') {
+        console.log(`  structure: ${String(p.structureHash).slice(0, 12)} -> ${String(i.structureHash).slice(0, 12)} (Source file set, *.Build.cs or UEMCP.uplugin changed)`);
+        console.log('  [WARN] Plugin build structure changed without a version bump; bump manifest.json + UEMCP.uplugin.');
+      }
     }
     process.exit(10);
   }

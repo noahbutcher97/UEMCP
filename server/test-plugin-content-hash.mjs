@@ -7,7 +7,7 @@
 //
 // Run: cd server && node test-plugin-content-hash.mjs
 
-import { collectPluginContentFiles, hashPluginTree } from './plugin-content-hash.mjs';
+import { collectPluginContentFiles, hashPluginTree, hashPluginStructure } from './plugin-content-hash.mjs';
 import { TestRunner } from './test-helpers.mjs';
 
 const t = new TestRunner('plugin content hash Tests');
@@ -224,6 +224,36 @@ t.assert(
 t.assert(
   hashPluginTree(ROOT, createFakeFs(BASE_FILES, { readdirFails: [`${ROOT}/Resources`] })) === null,
   'an unreadable Resources/ (EACCES) fails closed to null, not treated as absent',
+);
+
+// 24-31: the build-structure digest moves on what UBT can under-detect (file
+// set, Build.cs, uplugin) and stays put on body edits UBT handles itself.
+const structureOf = (files, opts) => hashPluginStructure(ROOT, createFakeFs(files, opts));
+const baseStructure = structureOf(BASE_FILES);
+t.assert(/^[0-9a-f]{64}$/.test(String(baseStructure)), 'structure digest is 64 lowercase hex characters');
+t.assert(structureOf(BASE_FILES, { entryOrder: 'desc' }) === baseStructure, 'structure digest ignores readdir order');
+t.assert(
+  structureOf({ ...BASE_FILES, [`${ROOT}/Source/UEMCP/Private/ActorHandlers.cpp`]: 'void Spawn() { Log(); }' }) === baseStructure,
+  'a .cpp body edit leaves the structure digest unchanged',
+);
+t.assert(
+  structureOf(withFiles({ [`${ROOT}/Source/UEMCP/Private/NewHandler.cpp`]: 'void New() {}' })) !== baseStructure,
+  'adding a source file changes the structure digest',
+);
+const withoutHeader = { ...BASE_FILES };
+delete withoutHeader[`${ROOT}/Source/UEMCP/Public/HandlerCommon.h`];
+t.assert(structureOf(withoutHeader) !== baseStructure, 'removing a source file changes the structure digest');
+t.assert(
+  structureOf({ ...BASE_FILES, [`${ROOT}/Source/UEMCP/UEMCP.Build.cs`]: 'public class UEMCP { RigVM }' }) !== baseStructure,
+  'a Build.cs dependency change changes the structure digest',
+);
+t.assert(
+  structureOf({ ...BASE_FILES, [`${ROOT}/UEMCP.uplugin`]: '{"Version":2,"Plugins":["RigVM"]}' }) !== baseStructure,
+  'a uplugin change changes the structure digest',
+);
+t.assert(
+  structureOf(BASE_FILES, { unreadable: [`${ROOT}/Source/UEMCP/UEMCP.Build.cs`] }) === null,
+  'an unreadable Build.cs makes the structure digest unknown (null)',
 );
 
 process.exit(t.summary());
