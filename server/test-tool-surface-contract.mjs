@@ -17,6 +17,7 @@ import { getM5InputPieToolDefs } from './m5-input-pie-tools.mjs';
 import { getM5GeometryToolDefs } from './m5-geometry-tools.mjs';
 import { getM5EditorUtilityToolDefs } from './m5-editor-utility-tools.mjs';
 import {
+  INTERNAL_WIRE_COMMANDS,
   collectCoveredWireCommands,
   collectNodeToolsMissingYaml,
   collectPluginRegisteredCommands,
@@ -52,13 +53,6 @@ const LIVE_DEFINITION_GROUPS = [
   ['m5-geometry', getM5GeometryToolDefs()],
   ['m5-editor-utility', getM5EditorUtilityToolDefs()],
 ];
-
-const INTERNAL_WIRE_COMMANDS = new Map([
-  ['spawn_fixture_actor', 'The smoke harness marks an actor in its original level and editor.'],
-  ['inspect_fixture_actor', 'The smoke harness verifies ownership or absence before cleanup.'],
-  ['retire_fixture_actor', 'The smoke harness retires its marked actor in the original level.'],
-  ['delete_unreferenced_asset', 'The smoke harness verifies that its Blueprint can be retired.'],
-]);
 
 const t = new TestRunner('Tool Surface Contract Gate');
 const toolsData = load(await readFile(join(REPO_ROOT, 'tools.yaml'), 'utf-8'));
