@@ -4,6 +4,11 @@ Run `node server/test-rigvm-package.mjs` to compare four saved Control Rigs agai
 
 This directory holds immutable UE-authored test packages and independent UE API
 references. Missing packages are failures in `node test-owned-serialization.mjs`.
+The UE 5.8.4 Chooser and DataAsset in `ue5.8-chooser-v1` are the native
+comparisons for `test-instanced-struct-and-chooser.mjs`. Their oracle includes
+the vector values, concrete types, property binding and false-input selection.
+The routes oracle records native selections and both package hashes before and after
+editing an embedded table and an external table. The two cycle packages are inspected without evaluation.
 Normal tests never regenerate expected data. Synthetic legacy boundary and
 malformed-input coverage remains in `test-legacy-blueprint-topology.mjs`.
 

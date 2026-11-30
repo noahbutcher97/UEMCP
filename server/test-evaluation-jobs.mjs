@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { executeEvaluationJob } from './evaluation-jobs.mjs';
 import { executeRegistered, loadWorkloads, workloadRequest } from './evaluation-workloads.mjs';
+import { workloadEngineRoot } from './workload-commandlet.mjs';
 import { trainSpacingPolicy } from './spacing-policy.mjs';
 import { validateSpacingInputs } from './run-spacing-evaluation.mjs';
 import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } from './test-helpers.mjs';
@@ -12,6 +13,13 @@ const root = createCanonicalScratchRoot('uemcp-jobs-');
 try {
   const project = join(root, 'One.uproject'), adjacent = join(root, 'Two.uproject');
   for (const p of [project, adjacent]) writeFileSync(p, '{}');
+  const ownedManifest = join(root, 'host-manifest.json');
+  writeFileSync(ownedManifest, JSON.stringify({ engine: { root: 'untrusted/path', build: { MajorVersion: 5, MinorVersion: 9 } } }));
+  t.assert(workloadEngineRoot('5.6', undefined, ownedManifest) === join('C:/Program Files/Epic Games', 'UE_5.9'),
+    'owned jobs locate the standard engine by the manifest build even when the shared descriptor selects another engine');
+  t.assert(workloadEngineRoot('5.6', undefined, null) === join('C:/Program Files/Epic Games', 'UE_5.6') &&
+    workloadEngineRoot('5.6', join(root, 'CustomEngine'), ownedManifest) === join(root, 'CustomEngine'),
+    'consumer association and explicit installed engine paths retain precedence in their respective workflows');
   const args = { request_id: 'same', config: '/Game/DA_Config', map: '/Game/Map', seed: 17 };
   const invoke = (name, params, p = project) => executeEvaluationJob(name, params, p, {}, async () => {});
   const [a,b] = await Promise.all([invoke('start_evaluation_job', args), invoke('start_evaluation_job', args)]);
@@ -39,6 +47,23 @@ try {
   install(spec);
   const catalog = loadWorkloads(project);
   const physics = catalog.get('physics_joint_response');
+  const motion = catalog.get('actor_world_motion');
+  const worldArgs = { request_id: 'world', kind: motion.metadata.kind, inputs: { map: '/Game/Evaluation/M_Probe', actor: 'Mover', steps: 0 } };
+  t.assert(motion.metadata.mode === 'ticking_game_world' && motion.metadata.package_inputs.map === '.umap' &&
+    motion.metadata.requires.includes('single_persistent_level_map') && !physics.metadata.requires.includes('single_persistent_level_map'),
+    'ticking world discovery advertises its saved map and mode-specific prerequisites');
+  t.assert(workloadRequest(worldArgs, catalog).inputs.steps === 0, 'the unticked control accepts zero steps');
+  await t.assertRejects(async () => workloadRequest({ ...worldArgs, inputs: { ...worldArgs.inputs, steps: 3601 } }, catalog), /Invalid/,
+    'oversized world tick loop is rejected before registration');
+  const tickExtension = { ...spec, kind: 'custom_world_sample', mode: 'ticking_game_world', package_inputs: { map: '.umap' },
+    input_schema: { type: 'object', properties: { map: { type: 'string' }, steps: { type: 'integer' } }, additionalProperties: false } };
+  install(tickExtension);
+  const tickCatalog = loadWorkloads(project);
+  await t.assertRejects(async () => workloadRequest({ ...worldArgs, kind: tickExtension.kind, inputs: { map: '/Game/M', steps: -1 } }, tickCatalog),
+    /fixed steps/, 'extensions with broader input schemas cannot bypass the native tick budget');
+  install({ ...tickExtension, package_inputs: {} });
+  await t.assertRejects(async () => loadWorkloads(project), /saved map package/, 'a ticking extension must explicitly lease its map');
+  install(spec);
   const reading = { asset: '/Game/PA_Joint', joint: 'ExistingHinge', steps: 180, units: 'degrees',
     mode: 'fixed_step_chaos_scene', initial_degrees: 0, peak_degrees: 55, final_degrees: -55, step_seconds: 1 / 120 };
   t.assert(physics.checkResult(reading), 'signed joint response and absolute peak in degrees are accepted');

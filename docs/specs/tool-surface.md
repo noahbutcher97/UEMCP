@@ -39,15 +39,15 @@ Configured engine structs:
 
 Unknown structs use tagged self-describing decoding where possible; unhandled layouts return markers rather than being silently skipped.
 
-For versioned editor packages with UE5 package version 1018 and instanced-struct custom version 0, the reader decodes standalone instances and supported array, set and map-value elements. Known payloads use their fully qualified script struct identity. The current layouts cover CoreUObject file and directory paths and the Chooser name column, name context binding, hard asset result and soft asset result. An unknown instance retains its type, size and field path. Its serialized size determines where the next element begins. An invalid size makes the containing value unreadable. Native authoring and raw comparison used independently saved UE 5.8.4 and 5.9 Preview 2 packages.
+For versioned editor packages with UE5 package version 1018 and instanced-struct custom version 0, the reader decodes standalone instances and supported array, set and map-value elements. Known payloads use their fully qualified script struct identity. The current layouts cover CoreUObject file and directory paths and vectors, Chooser name and bool filters and bindings, hard and soft asset results, and nested and external table references. An unknown instance retains its type, size and field path. Its serialized size determines where the next element begins. An invalid size makes the containing value unreadable. Native authoring and raw comparison used independently saved UE 5.8.4 and 5.9 Preview 2 packages.
 
-Direct Chooser inspection additionally checks the saved FortniteMain version used by soft paths (268 or 273), the table migration version if present (through 3 or 4 respectively) and the absence of legacy interface rows needing Unreal conversion. Cooked, stripped and unversioned-property inputs return an unsupported-layout error. A supported name filter uses Unreal's name comparison and preserves its context binding, row order, disabled status and fallback.
+Direct Chooser inspection additionally checks the saved FortniteMain version used by soft paths (268 or 273), the table migration version if present (through 3 or 4 respectively) and the absence of legacy interface rows needing Unreal conversion. Cooked, stripped and unversioned-property inputs return an unsupported-layout error. Name and bool filters preserve their context binding, authored row order, disabled status and fallback.
 
 ### Reason-Code Taxonomy
 
 - Parser core: `unknown_struct`, `unknown_property_type`, `unexpected_preamble`, `serial_range_out_of_bounds`, `value_overruns_serial`, `tag_header_read_failed`, `property_tag_extensions`, `value_read_failed`, `delegate_not_serialized`, `localized_text`, and `size_budget_exceeded`.
 - Containers: `complex_element_container`, `container_count_unreasonable`, `container_payload_size_mismatch`, `set_with_removed_items`, `map_with_removed_items`, `map_type_params_missing`, `map_key_type_unsupported`, `map_value_type_unsupported`, `map_value_struct_name_missing`, `struct_key_map`, and `tagged_struct_terminator_missing`.
-- Struct layouts: `body_instance_native_layout_unknown`.
+- Struct layouts: `body_instance_native_layout_unknown`, `invalid_instance_span`.
 - Bounded subobject output: `subobject_budget_exhausted`.
 
 `unknown_struct` identifies a struct outside the engine registry; `unexpected_preamble` identifies a non-zero export-body preamble, including non-CDO subclass exports and AssetImportData; and `property_tag_extensions` identifies an unhandled UE 5.6 `FPropertyTagExtensions` field. `body_instance_native_layout_unknown` means a `FBodyInstance` native binary layout was not known, although tagged fallback can expose partial overrides.
@@ -88,9 +88,15 @@ Active toolset membership and layer assignment come from `tools.yaml`.
 
 ## RigVM and Chooser inspections
 
+On UE 5.8.4 and 5.9 Preview 2, `read_asset_properties` reads `/Script/CoreUObject.Vector` in standalone, array and nested `FInstancedStruct` values. The generic reader also exposes the saved fields of `/Script/Chooser.BoolColumn` and its `BoolContextProperty` binding. A bounded unknown instance retains its type, array index and byte count. An invalid span marks its containing field unavailable and records the element path and available bytes. Following independent fields remain readable. Chooser inspection returns MatchFalse, MatchTrue and MatchAny with values false, true and null respectively. A missing input passes all rows through that filter. Other filters and the row's disabled flag still apply.
+
 The saved RigVM reader accepts these observed editor package and RigVM custom version pairs. UE 5.3.2 uses 1009/2, UE 5.6.1 uses 1017/18, UE 5.8.4 uses 1018/25 and UE 5.9 Preview 2 uses 1018/27. A mismatched pair returns `UNSUPPORTED_RIGVM_LAYOUT`. Vector pins can expose individual scalar components even when the aggregate default requires Unreal. Such pins have a null default and a graph-qualified entry in `issues`. If the asset name is uncertain, use `query_asset_registry` with its containing `/Game` folder as `path_prefix`.
 
 The live tools `get_rigvm_graph` and `get_chooser_table` return `origin: live_editor`, the running engine version and the package's current dirty state.
+
+Chooser rows can refer to another table through `table_path`. An embedded child has a qualified subobject path under the owning root. An external table has its own `/Game` package. `referenced_tables` contains each resolved table once. Repeated rows carry `traversal: shared`, and a cycle or unavailable package adds an issue at the referring row or fallback. Inspection reads table definitions without evaluating the graph. A soft asset path can be present even when Unreal has yet to load the terminal object.
+
+Traversal follows up to 32 table identities and eight levels. The direct reader limits the combined package input to 64 MiB and the table graph to 1 MiB of JSON. When several saved packages contribute, `source_packages` records each package path and SHA-256. Snapshot export verifies the loaded tables against disk and a subsequent read checks every contributing package for changes.
 
 `get_rigvm_graph` inspects nested graphs and local function libraries on RigVM client assets. Supply the public package path for both Control Rig Blueprints and runtime assets that keep their graphs in an editor-only companion. When the asset exposes no live authoring model, `RIGVM_EDITOR_MODEL_UNAVAILABLE` points to `read_package_inspection` for supported saved data. Use each graph's path together with its node name or pin path to identify an endpoint. The link list is directed from source pin to target pin. Unlinked pins retain their defaults. Orphaned pins and unresolved links appear in `issues` and set `complete` to false. A per-call `max_pins` budget defaults to 4,096. A read that exceeds the topology or text budget returns `RIGVM_INSPECTION_LIMIT`.
 

@@ -44,6 +44,10 @@ A supplemental UE 5.3.2 editor ran five individual tests in a chosen order, retu
 
 The final independent review verified every case against its editor log, the packaged and project-built DLL identities, and each rendered case against its executing device and viewport PNG. All 28 editors exited, their Windows Jobs were empty, and the original registry permissions were restored. Unit 24 passed with 425 case executions. The historical UE 5.3.2 crash did not recur.
 
+Follow-up smoke tests changed levels between actor creation and retirement. On UE 5.3.2 the guarded caller preserved a same-named actor in the second level, a replacement in the original level, a Blueprint used by an unsaved actor and an unrelated Undo/Redo entry. A fresh read in the original level reconciled a lost successful retirement reply.
+
+On the integrated UE 5.9 Preview 2 fixture, Unreal reported a successful object deletion while its 2,183-byte package remained on disk. The fixture cleanup command now checks the editor and the mounted package files before acknowledging retirement. Repeating that case returned `FIXTURE_DELETE_INCOMPLETE` and kept the file's original digest. The same editor successfully retired a new unsaved Blueprint and an explicitly saved Blueprint. The saved control's package disappeared from disk.
+
 | Win64 engine and plugin build | Fresh editors | Passing case executions | Rendered viewport |
 | --- | ---: | ---: | --- |
 | UE 5.3.2 CL 29314046, packaged plugin | 8 | 176 | DirectX 11, 488 x 303 |
@@ -84,3 +88,37 @@ The UE 5.6.1 reader originally refused three saves from each of two independentl
 A separate UE 5.6.1 editor disconnected the root link and changed `Sink.B` to 9.5 without saving. A second process still read the original link, value 7.25 and original digest from disk. Subsequent saves changed the digest and reflected the disconnection and reverse link. A fresh Codex CLI session with Unreal closed recovered from a mistyped package, identified both graph owners and returned the expected scalar and partial vector values in eight MCP calls.
 
 On UE 5.8.4 the reviewer authored three saves spanning four models. All 18 pins and the three, two and two directed edges matched the native observations. The UE 5.9 Preview 2 replay covered both generic link exports, every native pin default and the pin-budget boundary. Permanent [serialization fixtures](../../server/fixtures/serialization/) cover all four observed version pairs. Other custom versions require their own saved fixture and native comparison.
+
+## Unit 27 — Native struct reads on UE 5.8.4
+
+Two independently authored assets on CL 58902052 exercised package version 1018 and InstancedStruct custom version 0. The saved vector body contained three doubles in 24 bytes. Generic property reads matched the native values at the root, inside an array and inside a reflected wrapper. Each author changed a different component and saved again. The reader reported the concrete unknown type at the correct index, preserved the empty slot, and returned the following known value. In the saved table it returned the bool column's three cells and the input property binding, including the held-out author's context index of 1. The [original fixture and native observations](../../server/fixtures/serialization/ue5.8-chooser-v1/) are part of the regular server suite.
+
+Independent review found that a same-named struct from another package could select the built-in Vector decoder. Complete property tags now carry the full outer path through standalone, array, set and map-value reads. Foreign reflected structs retain the member names they actually serialized. A malformed array element now identifies its field path, declared byte count and remaining bytes while preserving the following independently bounded property. The held-out case reported 212 declared bytes with 167 remaining at `Values[1]`. Stock Python fixture setup generated six warnings for the primary author and eight for the independent author. Both editors completed their native observations and exited with zero errors.
+
+A fresh closed-editor Codex session recovered from a mistyped DataAsset, returned all three expected vectors, identified the unavailable item and read the following fields and bool binding. After the error message named the containing registry folder, the repeat needed 12 MCP calls, down from 14. On UE 5.9 Preview 2 CL 60738873, a second save changed the vector Y component from -2.5 to 17.625. The primary and independent closed-editor readers matched Unreal on the standalone, array and nested values, the 135-byte unknown instance, the empty slot and the following binding. The native editor exited with zero unexpected warnings or errors.
+
+## Unit 28 · Bool Chooser filters
+
+On UE 5.8.4 and 5.9 Preview 2, Unreal saved five table states per engine and evaluated each against three inputs. The direct reader preserved every supported cell, binding, disabled row and fallback. In the mixed table it identified the unsupported FloatRangeColumn at its authored position. Reflection and the exported snapshot also reported that column's disabled flag. The saved-byte reader left that flag unavailable.
+
+An independent UE 5.8.4 author exercised five more states and 25 selections. Changing one bool cell sent the true input to fallback. Reordering two matching rows changed the false result from Idle to Run. An empty table returned no result. A fresh Codex client recovered a misspelled package through the registry and explained the changed table in eight tool calls. The primary fixture's cold soft result returned no loaded object until Unreal loaded the saved montage.
+
+## Unit 29 · Embedded and external Chooser results
+
+On each engine Unreal saved a parent with two rows pointing to the same embedded table, a third row pointing to a separate package and a fallback. Four native selections per save gave 24 readings across the two engines. Editing the embedded child changed the parent digest and sent both rows from Idle to Removed. Editing only the external child left the parent bytes identical and sent the third row from Run to Idle. The fallback stayed the same in all six saves.
+
+The production live reader initially failed on the immutable reply from the editor transport. It now annotates a private copy. After the fix, live inspection, snapshot export and a fresh closed-editor client agreed on the row order, qualified targets and package fingerprints for all three states on each engine. A previous snapshot correctly identified which package change had invalidated it. Cycle coverage inspects saved reference identities without asking Unreal to evaluate the cycle.
+
+The independent UE 5.8.4 fixture had two parents, each with a child named `Twin`, and one shared external package. Four fresh SDK client checks matched all 15 native selections. Removing the external package left the sibling readable and identified all three affected references. A separate Codex CLI 0.172.0 session recovered from a misspelled root, distinguished the two children and returned the five expected results in four MCP calls.
+
+| Win64 engine and saved input | Verified callers | Coverage |
+|---|---|---|
+| 5.3.2 and 5.6.1 RigVM | Direct graph and generic property reads | The version pairs, directed links, scalar defaults and partial compound defaults exercised in Units 25 and 26. The new Chooser and Vector layouts have no qualification on these engines. |
+| 5.8.4 and 5.9 Preview 2 DataAssets | Generic saved property reads and typed Unreal observations | Standalone, array and nested Vectors, qualified type dispatch, empty instances and bounded unknown instances. |
+| 5.8.4 and 5.9 Preview 2 Chooser tables | Direct packages, live editor and verified snapshots | Bool and name filters, hard and soft asset results, embedded children, external tables, repeated references and fallback. An unknown filter remains partial. Direct reads of an unknown filter's disabled state remain unavailable. |
+
+The saved regression assets and the native selections used to check them are in the [serialization fixture](../../server/fixtures/serialization/ue5.8-chooser-v1/). The [inspection contract](../specs/tool-surface.md#rigvm-and-chooser-inspections) describes the supported saved layouts and traversal limits.
+
+## Unit 30 · A registered ticking-world workload
+
+On Win64 UE 5.9 Preview 2 a fresh Codex client submitted a job against a saved map. A second client recovered it by ID. An independent in-world actor recorded BeginPlay, three actual ticks and a displacement of (3, -1.5, 0.75) cm. Zero and twelve ticks exercised the controls. A second author selected a different actor on another saved map and verified its position after zero and seven ticks. Both maps kept their original digest. The [ticking-world qualification](../specs/evaluation-jobs.md#ticking-world-qualification) records the caller, engine and legacy workload checks.

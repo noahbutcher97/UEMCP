@@ -1,0 +1,47 @@
+{
+  "engine": "5.8.4-58902052+++UE5+Release-5.8",
+  "root": "/Game/ChooserFixture/CT_Routes.CT_Routes",
+  "embedded": "/Game/ChooserFixture/CT_Routes.CT_Routes:EmbeddedPair",
+  "external": "/Game/ChooserFixture/CT_Separate.CT_Separate",
+  "states": [
+    {
+      "label": "initial",
+      "hashes": {
+        "/Game/ChooserFixture/CT_Routes.CT_Routes": "59793909a151df0f236dee326015ff8472ab3038ff3036aff7f6b8f059dd1136",
+        "/Game/ChooserFixture/CT_Separate.CT_Separate": "8db299ffa27ca9197db9d0e88a9cc7ee6dc80a6c697843e3c0a2fc63635a7d4b"
+      },
+      "selections": {
+        "Missing": "/Game/ChooserFixture/Fallback.Fallback",
+        "One": "/Game/ChooserFixture/Idle.Idle",
+        "Outside": "/Game/ChooserFixture/Run.Run",
+        "Two": "/Game/ChooserFixture/Idle.Idle"
+      }
+    },
+    {
+      "label": "embedded_edit",
+      "hashes": {
+        "/Game/ChooserFixture/CT_Routes.CT_Routes": "0b27060326360c07c4934c5735d18976847da91397eae5c8fb95c623dfc84659",
+        "/Game/ChooserFixture/CT_Separate.CT_Separate": "8db299ffa27ca9197db9d0e88a9cc7ee6dc80a6c697843e3c0a2fc63635a7d4b"
+      },
+      "selections": {
+        "Missing": "/Game/ChooserFixture/Fallback.Fallback",
+        "One": "/Game/ChooserFixture/Removed.Removed",
+        "Outside": "/Game/ChooserFixture/Run.Run",
+        "Two": "/Game/ChooserFixture/Removed.Removed"
+      }
+    },
+    {
+      "label": "external_edit",
+      "hashes": {
+        "/Game/ChooserFixture/CT_Routes.CT_Routes": "0b27060326360c07c4934c5735d18976847da91397eae5c8fb95c623dfc84659",
+        "/Game/ChooserFixture/CT_Separate.CT_Separate": "a28351fac451755d239dff7c6ddaaf549a914b8231c3b4089c33c52eeb62e97c"
+      },
+      "selections": {
+        "Missing": "/Game/ChooserFixture/Fallback.Fallback",
+        "One": "/Game/ChooserFixture/Removed.Removed",
+        "Outside": "/Game/ChooserFixture/Idle.Idle",
+        "Two": "/Game/ChooserFixture/Removed.Removed"
+      }
+    }
+  ]
+}

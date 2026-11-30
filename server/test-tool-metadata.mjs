@@ -388,8 +388,9 @@ t.assert(
   `key missing: ${mapKeyDelta.missing.join(', ')}; key extra: ${mapKeyDelta.extra.join(', ')}; ` +
     `value missing: ${mapValueDelta.missing.join(', ')}; value extra: ${mapValueDelta.extra.join(', ')}`,
 );
-const configuredStructs = new Set([...configuredStructHandlers.keys()].map(structName =>
-  structName.startsWith('F') ? structName : `F${structName}`));
+const configuredStructs = new Set([...configuredStructHandlers.keys()]
+  .filter(path => path.startsWith('/Script/'))
+  .map(path => 'F' + path.slice(path.lastIndexOf('.') + 1)));
 const documentedStructs = extractLabeledCodeSet(supportedValuesSection, '- Engine structs:');
 const structDelta = compareSets(configuredStructs, documentedStructs);
 t.assert(

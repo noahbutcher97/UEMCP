@@ -24,6 +24,9 @@ const measurement = object({
 }, undefined, true);
 const policy = object({ steps: integer(32, 8192), weights: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } },
   mean_reward: { type: 'number' } }, undefined, true);
+const worldSteps = integer(0, 3600);
+const actorSample = object({ actor: { type: 'string' }, begun_play: { const: true },
+  position_cm: object({ x: { type: 'number' }, y: { type: 'number' }, z: { type: 'number' } }) });
 
 export function canonicalJson(value) {
   if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
@@ -33,6 +36,16 @@ export function canonicalJson(value) {
 }
 
 const builtins = [
+  {
+    kind: 'actor_world_motion', version: 1, mode: 'ticking_game_world',
+    description: 'Measure the position of a named persistent-level actor after BeginPlay and after fixed 1/60-second game-world ticks. Zero steps samples an unticked world.',
+    handler: '/Script/UEMCP.UEMCPActorWorldMotion',
+    input_schema: object({ map: packageName, actor: { type: 'string', minLength: 1, maxLength: 256 }, steps: worldSteps }),
+    result_schema: object({ mode: { const: 'ticking_game_world' }, map: packageName, steps: worldSteps,
+      step_seconds: { type: 'number', exclusiveMinimum: 0 }, elapsed_world_seconds: { type: 'number', minimum: 0 },
+      initial: actorSample, final: actorSample }),
+    package_inputs: { map: '.umap' },
+  },
   {
     kind: 'player_start_spacing', version: 1, mode: 'commandlet', description: 'Measure saved player-start clearance in metres.',
     input_schema: object(spacingFields), result_schema: object({ evaluation: measurement }),
@@ -75,8 +88,10 @@ function register(map, spec, projectProvided, compilers = validators) {
       if (!Object.hasOwn(input_schema.properties ?? {}, name) || !['.uasset','.umap'].includes(ext)) throw new Error('Invalid package input declaration.');
     }
   }
+  if (mode === 'ticking_game_world' && (package_inputs.map !== '.umap' || input_schema.properties?.steps?.type !== 'integer'))
+    throw new Error('A ticking_game_world workload needs a saved map package input and an integer steps input.');
   const metadata = { kind, version, description, mode, input_schema, result_schema, package_inputs, handler: handler ?? 'server_builtin',
-    requires: ['built_project', 'win64_engine'], timeout_ms: 180000 };
+    requires: ['built_project', 'win64_engine', ...(mode === 'ticking_game_world' ? ['single_persistent_level_map', 'local_game_mode'] : [])], timeout_ms: 180000 };
   const identity = { kind, version, mode, input_schema, result_schema, package_inputs, handler: metadata.handler };
   const fingerprint = createHash('sha256').update(canonicalJson(identity)).digest('hex');
   const checkInput = compilers.inputs.compile(input_schema), checkResult = compilers.results.compile(result_schema);
@@ -121,6 +136,10 @@ export function workloadRequest(args, catalog) {
   if (inputs !== undefined && Object.keys(legacy).length) throw new Error('Use inputs or legacy flat arguments, not both.');
   const values = structuredClone(inputs === undefined ? legacy : inputs);
   if (!definition.checkInput(values)) throw new Error('Invalid ' + kind + ' inputs: ' + validators.inputs.errorsText(definition.checkInput.errors));
+  if (definition.metadata.mode === 'ticking_game_world' &&
+      (!Number.isInteger(values.steps) || values.steps < 0 || values.steps > 3600 || typeof values.map !== 'string' || !new RegExp(packageName.pattern).test(values.map))) {
+    throw new Error('A ticking game world requires a saved /Game map and 0–3600 fixed steps.');
+  }
   const normalized = { request_id, kind, version: definition.metadata.version, inputs: values };
   if (Buffer.byteLength(JSON.stringify(normalized)) > 60 * 1024) throw new Error('Workload request exceeds 60 KiB.');
   return normalized;
@@ -147,12 +166,15 @@ async function executeNative(spec, inputs, context) {
   const before = await hashes();
   const sources = Object.entries(spec.package_inputs).map(([key, extension]) => ({ package: inputs[key], extension, digest: before[key] }));
   const file = join(context.output, 'native-request.json');
-  const request = JSON.stringify({ kind: spec.kind, version: spec.version, handler: spec.handler, inputs, sources });
+  const request = JSON.stringify({ kind: spec.kind, version: spec.version, handler: spec.handler, inputs, sources,
+    ...(spec.mode === 'ticking_game_world' && { execution_mode: spec.mode }) });
   if (Buffer.byteLength(request) > 65536) throw new Error('Native workload request exceeds 64 KiB');
   writeFileSync(file, request, { flag: 'wx' });
-  const { report, duration_ms } = await runWorkloadCommandlet({ ...context, commandlet: 'UEMCPWorkload', parameters: ['-WorkloadInput=' + file] });
+  const { report, duration_ms } = await runWorkloadCommandlet({ ...context, commandlet: 'UEMCPWorkload', parameters: ['-WorkloadInput=' + file], mode: spec.mode });
   if (report.kind !== spec.kind || report.version !== spec.version || report.handler !== spec.handler)
     throw new Error('Native workload identity differs from the installed registration.');
+  if (spec.mode === 'ticking_game_world' && report.execution_mode !== spec.mode)
+    throw new Error('Installed native runner did not execute the requested game-world mode. Rebuild the project with the current UEMCP plugin.');
   if (canonicalJson(before) !== canonicalJson(await hashes())) throw new Error('Saved workload inputs changed during evaluation.');
   context.progress({ phase: 'evaluated', engine_build: report.engine_build, input_sha256: before, duration_ms });
   return report.result;

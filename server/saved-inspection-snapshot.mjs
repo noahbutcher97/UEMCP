@@ -2,6 +2,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { chooserPackagePath, readLiveChooser } from './chooser-table-references.mjs';
 
 const kinds = new Map([['rigvm', 'get_rigvm_graph'], ['chooser', 'get_chooser_table']]);
 const maxSourceBytes = 64 * 1024 * 1024;
@@ -62,7 +64,7 @@ async function readBounded(path, maxBytes) {
   } finally { await handle.close(); }
 }
 
-export async function readInspectionSource(projectRoot, args) {
+export async function readInspectionSource(projectRoot, args, remaining = maxSourceBytes) {
   const { source } = await sourceLocation(projectRoot, args);
   if (await realpath(source) !== source) throw new Error('Supply the exact saved package path and casing.');
   const sidecar = source.slice(0, -7) + '.uexp';
@@ -70,7 +72,7 @@ export async function readInspectionSource(projectRoot, args) {
     await lstat(sidecar);
     throw new Error('Split export data is unsupported for direct package inspection.');
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  return readBounded(source, maxSourceBytes);
+  return readBounded(source, Math.min(remaining, maxSourceBytes));
 }
 
 function validPayload(data, args) {
@@ -80,14 +82,51 @@ function validPayload(data, args) {
     (args.kind === 'rigvm' ? Array.isArray(data.graphs) : Array.isArray(data.columns) && Array.isArray(data.rows) && Object.hasOwn(data, 'fallback'));
 }
 
+// Snapshot validity depends on every package that contributed a table.
+async function chooserSources(root, args, data, checkAttachment) {
+  const tables = data.referenced_tables ?? [];
+  if (!Array.isArray(tables) || tables.length > 31) throw new Error('Invalid referenced Chooser tables');
+  const paths = new Set();
+  for (const table of tables) {
+    if (!validPayload(table, { kind: 'chooser', asset_path: table?.asset_path }) || chooserPackagePath(table.object_path) !== table.asset_path) {
+      throw new Error('A referenced Chooser has unsaved or unverified content. Save and reopen it before exporting.');
+    }
+    if (table.asset_path !== args.asset_path) paths.add(table.asset_path);
+  }
+  if ([data, ...tables].some(table => table.issues.some(issue => ['missing_chooser_package', 'unavailable_chooser_reference',
+    'chooser_traversal_limit', 'invalid_chooser_reference', 'chooser_target_identity_mismatch'].includes(issue?.reason)))) {
+    throw new Error('A referenced Chooser could not be verified. Restore the referenced table before exporting.');
+  }
+  const sources = [];
+  let remaining = maxSourceBytes;
+  for (const asset_path of paths) {
+    checkAttachment();
+    const bytes = await readInspectionSource(root, { kind: 'chooser', asset_path }, remaining);
+    remaining -= bytes.length;
+    sources.push({ asset_path, source_sha256: sha256(bytes) });
+  }
+  return sources;
+}
+
 export async function exportInspection(projectRoot, args, inspect, checkAttachment) {
   const { source, snapshot } = await locations(projectRoot, args, true);
   const original = sha256(await readBounded(source, maxSourceBytes));
-  const reply = await inspect(kinds.get(args.kind), { asset_path: args.asset_path, verify_saved_source: true });
+  const params = { asset_path: args.asset_path, verify_saved_source: true };
+  const send = input => inspect(kinds.get(args.kind), input);
+  const read = () => args.kind === 'chooser' ? readLiveChooser(send, params) : send(params);
+  const reply = await read();
   const data = reply?.result;
   if (data?.dirty) throw new Error('The asset has unsaved edits. Save explicitly before exporting its inspection.');
   if (!validPayload(data, args)) throw new Error(reply?.message || 'The live inspection could not verify the loaded package against the saved bytes and supported schema. Reopen the saved asset or check its format.');
   const receipt = { schema_version: 1, kind: args.kind, source_sha256: original, payload_sha256: sha256(JSON.stringify(data)), inspection: data };
+  if (args.kind === 'chooser') {
+    const dependencies = await chooserSources(projectRoot, args, data, checkAttachment);
+    if (dependencies.length) {
+      const repeated = await read();
+      if (!isDeepStrictEqual(data, repeated?.result)) throw new Error('Referenced Chooser changed during export. Retry the export.');
+      receipt.source_packages = dependencies;
+    }
+  }
   const bytes = JSON.stringify(receipt);
   if (Buffer.byteLength(bytes) > maxSnapshotBytes) throw new Error('Inspection exceeds the snapshot size limit');
   const tmp = snapshot + '.' + randomUUID() + '.tmp';
@@ -95,6 +134,8 @@ export async function exportInspection(projectRoot, args, inspect, checkAttachme
   try {
     try { await handle.writeFile(bytes); } finally { await handle.close(); }
     if (original !== sha256(await readBounded(source, maxSourceBytes))) throw new Error('Source package changed during export');
+    if (receipt.source_packages && !isDeepStrictEqual(receipt.source_packages, await chooserSources(projectRoot, args, data, checkAttachment)))
+      throw new Error('Referenced Chooser source changed during export');
     checkAttachment();
     await rename(tmp, snapshot);
   } catch (error) { await unlink(tmp).catch(cleanup => { error.cleanupError = cleanup; }); throw error; }
@@ -116,5 +157,10 @@ export async function readSavedInspection(projectRoot, args) {
   if (sha256(await readBounded(files.source, maxSourceBytes)) !== saved.source_sha256) {
     throw new Error('Stale inspection snapshot. The source package changed. Export again.');
   }
-  return { ...saved.inspection, origin: 'saved_editor_snapshot', source_sha256: saved.source_sha256 };
+  if (args.kind === 'chooser' && (saved.inspection.referenced_tables || saved.source_packages)) {
+    const current = await chooserSources(projectRoot, args, saved.inspection, () => {});
+    if (!isDeepStrictEqual(current, saved.source_packages ?? [])) throw new Error('Stale referenced Chooser package. Export again.');
+  }
+  return { ...saved.inspection, origin: 'saved_editor_snapshot', source_sha256: saved.source_sha256,
+    ...(saved.source_packages && { source_packages: [{ asset_path: args.asset_path, source_sha256: saved.source_sha256 }, ...saved.source_packages] }) };
 }

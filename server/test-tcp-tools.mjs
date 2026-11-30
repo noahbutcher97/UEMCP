@@ -709,7 +709,9 @@ console.log('\n── Group 25: P0-10 Vector Shape Validation ──');
       'create_data_asset retries reach the editor so it can check for an existing package');
     const field = { asset_path: '/Game/DA_Config', property_name: 'Settings.Threshold' };
     const chooser = { asset_path: '/Game/ChooserFixture/CT_Selection' };
-    fake.on('get_chooser_table', { status: 'success', result: { rows: [] } });
+    fake.on('get_chooser_table', { status: 'success', result: {
+      asset_path: chooser.asset_path, rows: [], fallback: null, issues: [], complete: true,
+    } });
     await executeMenhanceTool('get_chooser_table', chooser, cm);
     await executeMenhanceTool('get_chooser_table', chooser, cm);
     t.assert(fake.callsFor('get_chooser_table').length === 2, 'live Chooser reads can observe unsaved row swaps');
