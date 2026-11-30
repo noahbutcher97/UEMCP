@@ -48,11 +48,20 @@ int32 UUEMCPWorkloadCommandlet::Main(const FString& Params)
 	const auto* Workload = Class->GetDefaultObject<UUEMCPNativeWorkload>();
 	if (Workload->WorkloadKind() != Kind || Workload->WorkloadVersion() != Version)
 		return Fail(TEXT("Installed native workload kind/version differs from the registration. Rebuild or pin the matching version."));
+	FString Mode;
+	Request->TryGetStringField(TEXT("execution_mode"), Mode);
+	const bool bGameWorld = Class->IsChildOf(UUEMCPGameWorldWorkload::StaticClass());
+	if ((bGameWorld && Mode != TEXT("ticking_game_world")) || (!bGameWorld && !Mode.IsEmpty()) ||
+		bGameWorld != FParse::Param(*Params, TEXT("UEMCPGameWorld")))
+		return Fail(TEXT("Installed handler and registered execution mode differ."));
 	// Pin the same saved bytes measured by the server for the full native invocation.
 	const TArray<TSharedPtr<FJsonValue>>* Sources = nullptr;
 	if (!Request->TryGetArrayField(TEXT("sources"), Sources) || Sources->Num() > 64)
 		return Fail(TEXT("Invalid workload package source list"));
 	TArray<TUniquePtr<IFileHandle>> Leases;
+	FString Map;
+	(*Inputs)->TryGetStringField(TEXT("map"), Map);
+	bool bMapLeased = false;
 	for (const auto& Source : *Sources)
 	{
 		const TSharedPtr<FJsonObject>* Object = nullptr;
@@ -66,8 +75,10 @@ int32 UUEMCPWorkloadCommandlet::Main(const FString& Params)
 		const FString Path = FPackageName::LongPackageNameToFilename(Package, Ext);
 		TUniquePtr<IFileHandle> Lease(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path, false));
 		if (!Lease || HashEvaluationFile(*Lease) != Digest) return Fail(TEXT("Missing, changed or locked workload package"));
+		bMapLeased |= Ext == TEXT(".umap") && Package.Equals(Map, ESearchCase::CaseSensitive);
 		Leases.Add(MoveTemp(Lease));
 	}
+	if (bGameWorld && !bMapLeased) return Fail(TEXT("Game-world evaluation requires its exact saved map as a leased package input."));
 	auto Output = MakeShared<FJsonObject>();
 	FString Error;
 	if (!Workload->Evaluate(**Inputs, *Output, Error)) return Fail(Error);
@@ -75,6 +86,7 @@ int32 UUEMCPWorkloadCommandlet::Main(const FString& Params)
 	Reply->SetStringField(TEXT("kind"), Kind);
 	Reply->SetNumberField(TEXT("version"), Version);
 	Reply->SetStringField(TEXT("handler"), Handler);
+	if (bGameWorld) Reply->SetStringField(TEXT("execution_mode"), Mode);
 	Reply->SetStringField(TEXT("engine_build"), FEngineVersion::Current().ToString());
 	Reply->SetObjectField(TEXT("result"), Output);
 	FString Encoded;

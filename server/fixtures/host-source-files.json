@@ -25,6 +25,8 @@
     "plugin/UEMCP/Source/UEMCP/Private/Commandlets/EvaluationFileHash.h",
     "plugin/UEMCP/Source/UEMCP/Private/Commandlets/UEMCPEvaluateCommandlet.cpp",
     "plugin/UEMCP/Source/UEMCP/Private/Commandlets/UEMCPEvaluateCommandlet.h",
+    "plugin/UEMCP/Source/UEMCP/Private/Commandlets/UEMCPGameWorldWorkload.cpp",
+    "plugin/UEMCP/Source/UEMCP/Private/Commandlets/UEMCPGameWorldWorkload.h",
     "plugin/UEMCP/Source/UEMCP/Private/Commandlets/UEMCPWorkloadCommandlet.cpp",
     "plugin/UEMCP/Source/UEMCP/Private/Commandlets/UEMCPWorkloadCommandlet.h",
     "plugin/UEMCP/Source/UEMCP/Private/Commandlets/fixtures/BP_OSControlPoint.oracle.json",
@@ -148,6 +150,8 @@
     "server/fixtures/uemcp-fixture/Source/UEMCPFixture/UEMCPFixtureEvaluationConfig.h",
     "server/fixtures/uemcp-fixture/Source/UEMCPFixture/VerifyMaterialLifecycleCommandlet.cpp",
     "server/fixtures/uemcp-fixture/Source/UEMCPFixture/VerifyMaterialLifecycleCommandlet.h",
+    "server/fixtures/uemcp-fixture/Source/UEMCPFixture/WorldTickProbe.cpp",
+    "server/fixtures/uemcp-fixture/Source/UEMCPFixture/WorldTickProbe.h",
     "server/fixtures/uemcp-fixture/Source/UEMCPFixtureEditor.Target.cs",
     "server/fixtures/uemcp-fixture/UEMCPFixture.uproject"
   ]

@@ -22,24 +22,38 @@ export async function savedInput(projectRoot, pkg, ext) {
   return digest(file);
 }
 
-export async function runWorkloadCommandlet({ project, output, env = process.env, signal, onChild, commandlet, parameters }) {
+export function workloadEngineRoot(association, override, ownedManifest) {
+  if (override) return override;
+  // Owned stages share one template descriptor across engines. Use its pinned version
+  // to locate the standard installation, then verify the complete engine identity.
+  let version = association;
+  if (ownedManifest) {
+    const build = JSON.parse(readFileSync(ownedManifest, 'utf8')).engine?.build;
+    version = build && Number.isSafeInteger(build.MajorVersion) && Number.isSafeInteger(build.MinorVersion)
+      ? build.MajorVersion + '.' + build.MinorVersion : '';
+  }
+  return /^5\.\d+$/.test(version) && join('C:/Program Files/Epic Games', 'UE_' + version);
+}
+
+export async function runWorkloadCommandlet({ project, output, env = process.env, signal, onChild, commandlet, parameters, mode }) {
   project = realpathSync(project);
   const root = dirname(project);
+  const hostParent = dirname(root);
+  const manifest = join(hostParent, 'host-manifest.json');
+  const owned = resolve(hostParent, 'host') === resolve(root) && existsSync(manifest);
   const association = JSON.parse(readFileSync(project, 'utf8').replace(/^\uFEFF/, '')).EngineAssociation;
-  const engine = env.UE_ENGINE_ROOT || (/^5\.\d+$/.test(association) && join('C:/Program Files/Epic Games', 'UE_' + association));
+  const engine = workloadEngineRoot(association, env.UE_ENGINE_ROOT, owned ? manifest : null);
   if (!engine || !isAbsolute(engine)) throw new Error('Set UE_ENGINE_ROOT to the engine that built this project.');
-  const owned = existsSync(join(dirname(root), 'host-manifest.json')) && resolve(dirname(root), 'host') === resolve(root);
   const build = JSON.parse(readFileSync(join(engine, 'Engine/Build/Build.version'), 'utf8'));
   if (!owned && /^5\.\d+$/.test(association) && association !== build.MajorVersion + '.' + build.MinorVersion) throw new Error('Installed engine does not match the project association.');
   const expectedBuild = [build.MajorVersion, build.MinorVersion, build.PatchVersion].join('.') + '-' + build.Changelist + '+';
   const binary = realpathSync(join(engine, 'Engine/Binaries/Win64/UnrealEditor-Cmd.exe'));
   if (signal?.aborted) throw new Error('Evaluation cancelled.');
   mkdirSync(output, { recursive: true });
-  const hostParent = dirname(root);
   const runtime = owned
     ? prepareOwnedHostRuntime({ outputRoot: hostParent, engineRoot: engine, env })
     : { env, args: ['-UserDir=' + join(output, 'User'), unattendedPrivacyArg] };
-  const args = [project, '-run=' + commandlet, ...parameters, '-EvaluationOwner=' + process.pid,
+  const args = [project, '-run=' + commandlet, ...parameters, ...(mode === 'ticking_game_world' ? ['-UEMCPGameWorld'] : []), '-EvaluationOwner=' + process.pid,
     '-unattended', '-nullrhi', '-nosound', '-nop4', '-NoShaderCompile', '-NoLiveCoding', '-stdout',
     '-FullStdOutLogOutput', '-abslog=' + join(output, 'evaluation.log'), ...runtime.args];
   let child;
