@@ -6,7 +6,6 @@
 #include "HandlerCommon.h"
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
-#include "OwnedPieHandlers.h"
 #include "PropertyHandlerRegistry.h"
 #include "TransformParser.h"
 
