@@ -1,6 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ToolIndex } from './tool-index.mjs';
+import { smokeFixtureWireCommands } from './live-smoke-harness.mjs';
 
 const DEFAULT_IGNORED_PLUGIN_SOURCE_FRAGMENTS = [
   'Tests',
@@ -37,7 +38,7 @@ export function findYamlToolDef(toolsData, toolName) {
 }
 
 export function collectCoveredWireCommands(toolsData, groups) {
-  const covered = new Set(['ping']);
+  const covered = new Set(['ping', ...Object.values(smokeFixtureWireCommands)]);
 
   for (const [, defs] of groups) {
     for (const [toolName, def] of Object.entries(defs)) {

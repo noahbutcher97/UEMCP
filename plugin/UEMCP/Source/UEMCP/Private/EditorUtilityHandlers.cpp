@@ -20,6 +20,7 @@
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Modules/ModuleManager.h"
+#include "ObjectTools.h"
 #include "UObject/Class.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -727,11 +728,24 @@ namespace UEMCP
 				// 4-arg overload we delegate to the helper instead, keeping
 				// envelope-shape divergence away from per-handler code.
 				BuildErrorResponse(OutResponse,
-					FString::Printf(TEXT("Asset has %d referencer(s); pass force:true to delete anyway"),
-						Referencers.Num()),
+					bRequireUnreferenced ? TEXT("Fixture asset is referenced by a saved package. Both must be preserved.") :
+						FString::Printf(TEXT("Asset has %d referencer(s); pass force:true to delete anyway"), Referencers.Num()),
 					TEXT("ASSET_HAS_DEPENDENCIES"),
 					Detail);
 				return;
+			}
+
+			if (bRequireUnreferenced)
+			{
+				UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
+				bool bReferenced = false, bUndo = false;
+				if (Asset) ObjectTools::GatherObjectReferencersForDeletion(Asset, bReferenced, bUndo);
+				if (!Asset || bReferenced || bUndo)
+				{
+					BuildErrorResponse(OutResponse, TEXT("Loaded references or undo history could not be cleared safely. The fixture asset was retained."),
+						TEXT("ASSET_HAS_DEPENDENCIES"));
+					return;
+				}
 			}
 
 			TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
@@ -756,9 +770,8 @@ namespace UEMCP
 
 			if (bPermanent)
 			{
-				// Hard delete via UEditorAssetLibrary. Refuses to delete loaded-in-memory
-				// assets that have outstanding references; force:true here means the
-				// caller accepts that outcome.
+				// The public force operation can replace outstanding references. Fixture
+				// callers must pass both saved and in-memory reference checks above.
 				const bool bDeleted = UEditorAssetLibrary::DeleteAsset(AssetPath);
 				if (!bDeleted)
 				{

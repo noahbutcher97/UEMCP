@@ -20,6 +20,16 @@ import { initM5EditorUtilityTools } from './m5-editor-utility-tools.mjs';
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TOOLS_YAML = join(SERVER_DIR, '..', 'tools.yaml');
 const DEFAULT_CLEANUP_DELAYS_MS = [500, 1500, 5000, 15000];
+export const smokeFixtureWireCommands = Object.freeze({
+  spawn: 'spawn_fixture_actor', inspect: 'inspect_fixture_actor', retire: 'retire_fixture_actor',
+  removeAsset: 'delete_unreferenced_asset',
+});
+
+export function retireSmokeBlueprint(cm, assetPath, scope) {
+  return cm.send('tcp-55558', smokeFixtureWireCommands.removeAsset, {
+    asset_path: assetPath, force: true, permanent: true, expected_ownership_epoch: scope.ownership_epoch,
+  }, { skipCache: true });
+}
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -256,9 +266,9 @@ export function createSmokeOwnership({ getOwnership, stop, cleanupOptions = {} }
       }, { skipCache: true });
       return this.create('delete_actor', name, scope => {
         if (!scope.world_path || !scope.level_path) throw new Error('The editor must identify the fixture level.');
-        return send('spawn_fixture_actor', scope, { blueprint_name: blueprint, location });
-      }, scope => send('retire_fixture_actor', scope), async scope => {
-        const state = unwrapLiveSmokeResponse('inspect_fixture_actor', await send('inspect_fixture_actor', scope));
+        return send(smokeFixtureWireCommands.spawn, scope, { blueprint_name: blueprint, location });
+      }, scope => send(smokeFixtureWireCommands.retire, scope), async scope => {
+        const state = unwrapLiveSmokeResponse(smokeFixtureWireCommands.inspect, await send(smokeFixtureWireCommands.inspect, scope));
         return state.level_path === scope.level_path && state.absent === true;
       });
     },

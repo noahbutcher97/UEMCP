@@ -14,7 +14,7 @@ import { executeBlueprintsWriteTool } from './blueprints-write-tcp-tools.mjs';
 import { executeMenhanceTool } from './menhance-tcp-tools.mjs';
 import {
   createLiveSmokeCall,
-  createSmokeOwnership,
+  createSmokeOwnership, retireSmokeBlueprint,
   isTransientPIEActorLookupError,
   pieSelectorFromSessionState,
   prepareLiveSmoke,
@@ -128,7 +128,7 @@ try {
     name: bpName,
     parent_class: 'Actor',
     path: '/Game/UEMCP',
-  }, cm)), scope => cm.send('tcp-55558', 'delete_unreferenced_asset', { asset_path: bpPath, force: true, permanent: true, expected_ownership_epoch: scope.ownership_epoch }, { skipCache: true }));
+  }, cm)), scope => retireSmokeBlueprint(cm, bpPath, scope));
 
   await call('add_variable', () => executeBlueprintsWriteTool('add_variable', {
     blueprint_name: bpPath,
