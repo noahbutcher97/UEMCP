@@ -93,14 +93,19 @@ For every disposable file or directory inside a run created by
 `clear-task-output.ps1`**. Never try a manual or recursive delete first or
 use one to bypass a refusal. In PowerShell 7.2+ from the checkout, set
 `$taskRoot` to the allocated run path and `$output` to the literal relative
-path of one retired output. Pass any recorded owner PIDs with
-`-OwnerProcessId` on both calls.
+path of one retired output. At launch, record each owner's PID and UTC start
+time from the returned process object in the run record. For example, add
+`$ownerStarts[[string]$worker.Id] = $worker.StartTime.ToUniversalTime().ToString('o')`
+to a hashtable initialized with `$ownerStarts = @{}`. Pass the full PID list
+and its recorded times to both calls. Older records with only a PID still
+work. See the [fixture guide](docs/fixture-host.md#stage-a-fresh-host) for using a dated receipt.
 
 ```powershell
-$preview = ./clear-task-output.ps1 -RunRoot $taskRoot -Output $output
+$cleanup = @{ RunRoot = $taskRoot; Output = $output; OwnerProcessId = $ownerIds; OwnerStartedByUtc = $ownerStarts }
+$preview = ./clear-task-output.ps1 @cleanup
 $preview
 # Check State, RunId, Path and Bytes against the run record before applying.
-./clear-task-output.ps1 -RunRoot $taskRoot -Output $output -Apply $preview.PreviewId
+./clear-task-output.ps1 @cleanup -Apply $preview.PreviewId
 ```
 
 Apply only a matching `Preview`. Verify the path is absent after removal.
