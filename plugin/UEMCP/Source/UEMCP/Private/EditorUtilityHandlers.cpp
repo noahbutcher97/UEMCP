@@ -737,7 +737,7 @@ namespace UEMCP
 
 			if (bRequireUnreferenced)
 			{
-				UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
+				UObject* Asset = UEMCP::LoadAssetPIESafe<UObject>(AssetPath);
 				bool bReferenced = false, bUndo = false;
 				if (Asset) ObjectTools::GatherObjectReferencersForDeletion(Asset, bReferenced, bUndo);
 				if (!Asset || bReferenced || bUndo)
