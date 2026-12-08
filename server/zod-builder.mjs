@@ -3,10 +3,12 @@
 // Extracted from server.mjs so unit tests can exercise the schema builder
 // without triggering server.mjs's top-level main() side-effect.
 //
-// Wire-protocol note (F-1): boolean and number types use z.coerce.* because
+// Wire-protocol note (F-1): number types use z.coerce.number() because
 // some MCP client wrappers stringify typed params during transit. Without
-// coercion, a caller passing { summarize_by_class: true } would arrive as
-// { summarize_by_class: "true" } and fail Zod validation.
+// coercion, a caller passing { limit: 5 } would arrive as { limit: "5" } and
+// fail Zod validation. Booleans get the same tolerance by meaning, not by JS
+// truthiness: z.coerce.boolean() would turn the stringified "false" into true,
+// silently inverting every boolean such a client sends as false.
 //
 // Wire-protocol note (F-1.5): array and object types use z.preprocess + JSON.parse
 // for the same reason — some wrappers JSON-stringify typed containers during
@@ -16,6 +18,17 @@
 // rather than a cryptic SyntaxError leaking from preprocess.
 
 import { z } from 'zod';
+
+// "true"/"1" and "false"/"0"/"" from a stringifying client mean what they say.
+// Any other string is left for z.boolean() to reject rather than guessed at.
+function booleanFromWire(val) {
+  if (typeof val === 'number' && (val === 0 || val === 1)) return val === 1;
+  if (typeof val !== 'string') return val;
+  const text = val.trim().toLowerCase();
+  if (text === 'true' || text === '1') return true;
+  if (text === 'false' || text === '0' || text === '') return false;
+  return val;
+}
 
 function jsonPreprocessOrPassthrough(val) {
   if (typeof val !== 'string') return val;
@@ -46,7 +59,7 @@ export function buildZodSchema(params) {
         field = z.coerce.number();
         break;
       case 'boolean':
-        field = z.coerce.boolean();
+        field = z.preprocess(booleanFromWire, z.boolean());
         break;
       case 'array':
         field = z.preprocess(

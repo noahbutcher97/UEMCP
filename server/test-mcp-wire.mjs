@@ -237,19 +237,17 @@ await runCase('MCP wire section 3', async () => {
     `handler received boolean true (got ${typeof captures.list_level_actors?.summarize_by_class}: ${captures.list_level_actors?.summarize_by_class})`
   );
 
-  // String "false" — z.coerce.boolean gotcha: ANY non-empty string coerces
-  // to true. So "false" becomes true. We document this behavior — it's
-  // expected Zod semantics, not a bug. The real defense in F-1 is that
-  // typed booleans (true/false) AND the empty string survive round-trip.
+  // String "false" means false. z.coerce.boolean() used JS truthiness and
+  // turned it into true, inverting the caller's intent.
   delete captures.list_level_actors;
   const r2 = await sendRequest('tools/call', {
     name: 'list_level_actors',
     arguments: { asset_path: '/Game/Fake.umap', summarize_by_class: 'false' },
   });
-  t.assert(!r2.result?.isError, 'stringified "false" accepted (even though it coerces to true)');
+  t.assert(!r2.result?.isError, 'stringified "false" accepted');
   t.assert(
-    captures.list_level_actors?.summarize_by_class === true,
-    `z.coerce.boolean("false") → true (Zod semantic; got ${captures.list_level_actors?.summarize_by_class})`
+    captures.list_level_actors?.summarize_by_class === false,
+    `stringified "false" → false (got ${captures.list_level_actors?.summarize_by_class})`
   );
 
   // Actual boolean true — round-trips untouched

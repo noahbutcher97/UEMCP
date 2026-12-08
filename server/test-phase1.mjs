@@ -273,11 +273,13 @@ assert(boolStrParse.success && boolStrParse.data.summarize_by_class === true,
   'buildZodSchema: boolean coerces "true" → true');
 
 const boolFalseParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: 'false' });
-// NOTE: z.coerce.boolean() uses JS truthiness — non-empty strings (incl. "false") are truthy.
-// This is documented Zod behavior. The fix's value is accepting "true" through the wire,
-// not strict string-to-boolean conversion. Callers wanting false must pass false (typed) or "" (empty).
-assert(boolFalseParse.success && boolFalseParse.data.summarize_by_class === true,
-  'buildZodSchema: z.coerce.boolean() treats non-empty strings as truthy (documented behavior)');
+// A stringifying client's "false" means false. z.coerce.boolean() made it true.
+assert(boolFalseParse.success && boolFalseParse.data.summarize_by_class === false,
+  'buildZodSchema: stringified "false" → false (not JS truthiness)');
+
+const boolOtherParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: 'maybe' });
+assert(!boolOtherParse.success,
+  'buildZodSchema: a string that is not a boolean is refused rather than read as true');
 
 const boolTypedParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: true });
 assert(boolTypedParse.success && boolTypedParse.data.summarize_by_class === true,

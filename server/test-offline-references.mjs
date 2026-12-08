@@ -391,6 +391,14 @@ try {
       const payload = JSON.parse(response.result.content[0].text);
       assert.deepEqual(targetOf(payload, '/Game/Anim/AS_Swing').referencers.map(row => row.package), ['/Game/Anim/AM_Swing']);
     });
+    await check('wire: a stringified "false" from a client that stringifies booleans means false', async () => {
+      const response = await callTool('find_asset_referencers', { asset_path: '/Game/Anim/', only_unreferenced: 'false', include_soft: 'false' });
+      assert.notEqual(response.result.isError, true, response.result.content?.[0]?.text);
+      const payload = JSON.parse(response.result.content[0].text);
+      assert.equal(payload.only_unreferenced, false);
+      assert.equal(payload.include_soft, false);
+      assert.equal(payload.total_listed, 6, 'every target listed, not only the unreferenced');
+    });
     await check('wire: a missing path is an isError tool result naming the path', async () => {
       for (const name of ['find_asset_referencers', 'list_asset_imports']) {
         const response = await callTool(name, { asset_path: '/Game/Anim/AS_Missing' });
