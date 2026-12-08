@@ -22,7 +22,10 @@ async function plainDirectory(parent, part, create) {
 }
 
 async function sourceLocation(projectRoot, { asset_path: assetPath, kind }) {
-  if (!projectRoot || !kinds.has(kind)) throw new Error('Attach a project and choose inspection kind rigvm or chooser');
+  if (!projectRoot) throw new Error('Attach a project before reading a saved inspection');
+  if (!kinds.has(kind)) {
+    throw new Error("Choose inspection kind rigvm or chooser. To list an ordinary asset's imports and dependencies, use list_asset_imports.");
+  }
   if (typeof assetPath !== 'string' || assetPath.length > 512 || !/^\/Game\/(?:[\p{L}\p{N}_-]+\/)*[\p{L}\p{N}_-]+$/u.test(assetPath)) {
     throw new Error('Supply the exact /Game package name without an extension or object suffix');
   }

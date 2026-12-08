@@ -86,6 +86,10 @@ Active toolset membership and layer assignment come from `tools.yaml`.
 
 **Input mapping**: `create_input_mapping` is superseded by `create_input_action` and `create_input_mapping_context`.
 
+## Offline imports and reverse references
+
+`list_asset_imports` and `find_asset_referencers` read saved package dependencies from package headers with the editor closed. Their dependency rule, parameters, scan cost, staleness and fidelity limits are in the [offline asset references contract](offline-asset-references.md). `read_package_inspection` reads only RigVM graphs and Chooser tables; for an ordinary asset's dependencies use `list_asset_imports`.
+
 ## RigVM and Chooser inspections
 
 On UE 5.8.4 and 5.9 Preview 2, `read_asset_properties` reads `/Script/CoreUObject.Vector` in standalone, array and nested `FInstancedStruct` values. The generic reader also exposes the saved fields of `/Script/Chooser.BoolColumn` and its `BoolContextProperty` binding. A bounded unknown instance retains its type, array index and byte count. An invalid span marks its containing field unavailable and records the element path and available bytes. Following independent fields remain readable. Chooser inspection returns MatchFalse, MatchTrue and MatchAny with values false, true and null respectively. A missing input passes all rows through that filter. Other filters and the row's disabled flag still apply.

@@ -63,10 +63,17 @@ export const assetCache = {
   lastBulkCheckMs: 0,
   /** Set by TCP write-ops to force re-validation on next bulk query. */
   indexDirty: false,
+  /**
+   * Header dependency rows for find_asset_referencers, keyed by disk path and
+   * revalidated by mtime and size with shouldRescan on every query.
+   * @type {Map<string, { mtimeMs: number, sizeBytes: number, assetClass: string|null, deps: object }>}
+   */
+  dependencyEntries: new Map(),
 };
 
 export function resetOfflineAssetCache() {
   assetCache.entries.clear();
+  assetCache.dependencyEntries.clear();
   assetCache.lastBulkCheckMs = 0;
   assetCache.indexDirty = false;
 }
