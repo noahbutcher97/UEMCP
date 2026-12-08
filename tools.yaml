@@ -210,6 +210,42 @@ toolsets:
           asset_path: { type: string, required: true, description: "/Game/... path (with or without extension) or project-relative Content/... path" }
           limit:      { type: number, required: false, description: "Max exports returned (default 200, cap 2000)" }
           offset:     { type: number, required: false, description: "Result offset for pagination (default 0)" }
+      list_asset_imports:
+        strict_arguments: true
+        aliases: ["asset dependencies offline", "what does this asset reference", "import table", "package imports", "list dependencies without editor"]
+        description: >-
+          List a saved package's imports and the packages it depends on, read from
+          the package header with the editor closed. Returns hard dependencies
+          (imports), soft dependencies (saved soft references), build dependencies
+          and /Script packages, each with the editor's saved used-in-game flag,
+          plus paginated import rows (class package, class, object, outer).
+          Same dependency rule as the editor's asset registry; unsaved editor
+          changes are not visible. For the reverse direction use find_asset_referencers.
+        params:
+          asset_path: { type: string, required: true, description: "Package path such as /Game/Folder/Asset (with or without extension)" }
+          limit:      { type: number, required: false, description: "Max import rows returned (default 200, cap 2000)" }
+          offset:     { type: number, required: false, description: "Import row offset for pagination (default 0)" }
+      find_asset_referencers:
+        strict_arguments: true
+        aliases: ["who uses this asset offline", "reverse references", "unused assets", "nothing references", "safe to delete", "referencers without editor"]
+        description: >-
+          Find which saved packages in the project depend on a package, or on each
+          package under a folder (end asset_path with "/"), by scanning package
+          headers under /Game and project plugin content with the editor closed.
+          Each referencer has kind hard, soft or build and the editor's saved
+          used-in-game flag. Reports unreferenced targets and whether every package
+          was read (scan_complete). Cannot see references made only at runtime:
+          names or paths in strings, config, or code. Unsaved editor changes are not
+          visible; save first. For the live editor's view use get_asset_references.
+        params:
+          asset_path:        { type: string, required: true, description: "Target package (/Game/Folder/Asset) or folder ending in / (/Game/Folder/). Object paths and extensions are accepted." }
+          scan_prefix:       { type: string, required: false, description: "Only look for referencers under this existing mounted folder (/Game/Folder or a project plugin mount); a folder that does not exist is an error. Default: /Game and every project plugin with content." }
+          class_name:        { type: string, required: false, description: "Only report targets of this class, short (AnimSequence) or full (/Script/Engine.AnimSequence)." }
+          only_unreferenced: { type: boolean, required: false, default: false, description: "List only targets with no referencers." }
+          include_soft:      { type: boolean, required: false, default: true, description: "Count soft references (saved soft object paths). Default true." }
+          limit:             { type: number, required: false, description: "Max target rows returned (default 200, cap 5000)" }
+          offset:            { type: number, required: false, description: "Target row offset for pagination (default 0)" }
+          max_scan:          { type: number, required: false, description: "Max packages read (default 100000, cap 500000). Reaching it sets scan_complete false." }
       read_asset_properties:
         description: >-
           Read serialized UPROPERTY values from a selected .uasset/.umap export. The default is the Blueprint CDO or primary asset export; use export_index from list_asset_exports when names are duplicated. Supports common scalar, reference, gameplay-tag, engine-struct, array, set, scalar-key map, and field-path values. Unsupported layouts return explicit markers and reason codes rather than being skipped. property_names adds one status row per requested name. max_bytes bounds decoded payload and reports truncation. include_subobjects performs bounded same-package traversal with depth, row, and aggregate payload limits. Results prove serialized values only; absent fields do not prove inherited native or Blueprint defaults. Collision summaries appear only for serialized collision/profile/BodyInstance data.

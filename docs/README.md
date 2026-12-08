@@ -79,6 +79,8 @@ public conclusions should remain discoverable through tracked documentation.
 
 For PhysicsAsset editing, see [body and constraint authoring and simulation qualification](plans/editor-workflow-gaps.md#6-author-physicsasset-bodies-and-constraints).
 
+To list what a saved asset depends on, or find which saved assets in the project use it, with the editor closed, see [offline asset references](specs/offline-asset-references.md). It states what an offline scan cannot see, such as assets loaded by name at runtime.
+
 For headless evaluation, training, cancellation and reconnecting for results, see the [saved evaluation and job contract](specs/evaluation-jobs.md). For first-time inspection of saved Control Rig graphs and Chooser rows, see the [inspection tools](specs/tool-surface.md#rigvm-and-chooser-inspections) and [tested workloads, callers and package layouts by engine](plans/workload-and-inspection-qualification.md).
 
 For DataAsset authoring, see [creation and explicit saving](plans/editor-workflow-gaps.md#1-create-a-dataasset) and [editing a nested value, array element or asset reference](plans/editor-workflow-gaps.md#2-edit-nested-dataasset-properties). To switch the active editor world and preserve unsaved level edits, see [opening a saved map](plans/editor-workflow-gaps.md#3-open-an-editor-map).
@@ -103,6 +105,7 @@ For DataAsset authoring, see [creation and explicit saving](plans/editor-workflo
 | [plugin-design.md](specs/plugin-design.md) | Custom C++ plugin design, TCP protocol, command routing |
 | [dynamic-toolsets.md](specs/dynamic-toolsets.md) | Always-loaded tools, ToolIndex scoring, alias expansion |
 | [tool-surface.md](specs/tool-surface.md) | Tool count summary, toolset registry |
+| [offline-asset-references.md](specs/offline-asset-references.md) | Offline imports and reverse references: dependency rule, scan cost, staleness and what the scan cannot see |
 | [blueprint-introspection.md](specs/blueprint-introspection.md) | Graph serialization design, visual capture |
 | [configuration.md](specs/configuration.md) | `.mcp.json` config, env vars, ConnectionManager |
 | [test-hygiene.md](specs/test-hygiene.md) | Fixture metadata isolation, shell selection and hook regression checks |

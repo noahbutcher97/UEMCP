@@ -1,0 +1,82 @@
+{
+ "engine": "5.8.4-58902052+++UE5+Release-5.8",
+ "observed_utc": "2026-12-08T00:09:13Z",
+ "method": "Unreal AssetRegistry get_dependencies and get_referencers, read by UnrealEditor-Cmd -run=pythonscript with server/fixtures/dump-asset-dependencies.py in a throwaway host project holding copies of these packages. hard: include_hard_package_references only. soft: include_soft_package_references only, which also returns build dependencies.",
+ "editor_skips_hard_dependencies_on": [
+  "/Script/CoreUObject",
+  "/Script/Engine",
+  "/Script/BlueprintGraph",
+  "/Script/UnrealEd"
+ ],
+ "editor_skip_source": "AssetRegistry/Private/AssetRegistry.cpp ScriptPackagesToSkip (UE 5.8.4)",
+ "note": "Packages written by buildSyntheticPackage with the specs in test-offline-references.mjs (syntheticOracleSpecs). The hashes bind this observation to those exact bytes.",
+ "packages": {
+  "/Game/Synthetic/Anim/AM_Swing": {
+   "sha256": "7f6a8ff754a8dff637b2cac8b35768872505035d6364400ae5f3b41484c67146",
+   "dependencies_hard": [
+    "/Game/Synthetic/Anim/AS_Preview",
+    "/Game/Synthetic/Anim/AS_Swing"
+   ],
+   "dependencies_soft": [
+    "/Game/Synthetic/Anim/AS_Build",
+    "/Game/Synthetic/Anim/AS_Soft"
+   ],
+   "referencers_hard": [
+    "/Game/Synthetic/Maps/L_Test"
+   ],
+   "referencers_soft": []
+  },
+  "/Game/Synthetic/Anim/AS_Build": {
+   "sha256": "09b3c16f03853422f7553efb5e6f469cae464bfa4dd299b05fadd6fbd45c1a79",
+   "dependencies_hard": [],
+   "dependencies_soft": [],
+   "referencers_hard": [],
+   "referencers_soft": [
+    "/Game/Synthetic/Anim/AM_Swing"
+   ]
+  },
+  "/Game/Synthetic/Anim/AS_Orphan": {
+   "sha256": "276372920082668e9e5ca5865bf14e4abf1e6d69388e5576f675a8dc815a492e",
+   "dependencies_hard": [],
+   "dependencies_soft": [],
+   "referencers_hard": [],
+   "referencers_soft": []
+  },
+  "/Game/Synthetic/Anim/AS_Preview": {
+   "sha256": "7568351c7f1d92515256671622e552e5bcd2de72a4fa8c9398c83ba6b82dfaa6",
+   "dependencies_hard": [],
+   "dependencies_soft": [],
+   "referencers_hard": [
+    "/Game/Synthetic/Anim/AM_Swing"
+   ],
+   "referencers_soft": []
+  },
+  "/Game/Synthetic/Anim/AS_Soft": {
+   "sha256": "fbe6c2f15d55a4ce7fa332ba5e2dfe473902d79da5e538b121b6c03574d3e192",
+   "dependencies_hard": [],
+   "dependencies_soft": [],
+   "referencers_hard": [],
+   "referencers_soft": [
+    "/Game/Synthetic/Anim/AM_Swing"
+   ]
+  },
+  "/Game/Synthetic/Anim/AS_Swing": {
+   "sha256": "3fdff412741818cdbc7d63b53971e0702b07a256f1bd331b5d839b26c8fafd70",
+   "dependencies_hard": [],
+   "dependencies_soft": [],
+   "referencers_hard": [
+    "/Game/Synthetic/Anim/AM_Swing"
+   ],
+   "referencers_soft": []
+  },
+  "/Game/Synthetic/Maps/L_Test": {
+   "sha256": "2efc90f1f919f1a7287f45fad9d23fc94a3da9f55bde806b74906cce3cab5c98",
+   "dependencies_hard": [
+    "/Game/Synthetic/Anim/AM_Swing"
+   ],
+   "dependencies_soft": [],
+   "referencers_hard": [],
+   "referencers_soft": []
+  }
+ }
+}

@@ -273,11 +273,34 @@ assert(boolStrParse.success && boolStrParse.data.summarize_by_class === true,
   'buildZodSchema: boolean coerces "true" → true');
 
 const boolFalseParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: 'false' });
-// NOTE: z.coerce.boolean() uses JS truthiness — non-empty strings (incl. "false") are truthy.
-// This is documented Zod behavior. The fix's value is accepting "true" through the wire,
-// not strict string-to-boolean conversion. Callers wanting false must pass false (typed) or "" (empty).
-assert(boolFalseParse.success && boolFalseParse.data.summarize_by_class === true,
-  'buildZodSchema: z.coerce.boolean() treats non-empty strings as truthy (documented behavior)');
+// A stringifying client's "false" means false. z.coerce.boolean() made it true.
+assert(boolFalseParse.success && boolFalseParse.data.summarize_by_class === false,
+  'buildZodSchema: stringified "false" → false (not JS truthiness)');
+
+const boolOtherParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: 'maybe' });
+assert(!boolOtherParse.success,
+  'buildZodSchema: a string that is not a boolean is refused rather than read as true');
+
+for (const nonsense of ['yes', '2']) {
+  assert(!llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: nonsense }).success,
+    `buildZodSchema: boolean refuses ${JSON.stringify(nonsense)} rather than guessing`);
+}
+
+// null means "not set": the declared default applies (include_soft defaults to
+// true, so this is not the same as reading null as false).
+const farSchema = z.object(buildZodSchema(toolsData.toolsets.offline.tools.find_asset_referencers.params));
+const boolNullParse = farSchema.safeParse({ asset_path: '/Game/x', include_soft: null, only_unreferenced: null });
+assert(boolNullParse.success && boolNullParse.data.include_soft === true && boolNullParse.data.only_unreferenced === false,
+  `buildZodSchema: boolean null → schema default (got ${JSON.stringify(boolNullParse.success ? boolNullParse.data : boolNullParse.error.issues)})`);
+const boolUndefinedParse = farSchema.safeParse({ asset_path: '/Game/x', include_soft: undefined });
+assert(boolUndefinedParse.success && boolUndefinedParse.data.include_soft === true,
+  'buildZodSchema: boolean undefined → schema default');
+const llaNullParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: null });
+assert(llaNullParse.success && llaNullParse.data.summarize_by_class === false,
+  'buildZodSchema: boolean null on a false-default parameter → false');
+const requiredBoolSchema = z.object(buildZodSchema({ flag: { type: 'boolean', required: true } }));
+assert(!requiredBoolSchema.safeParse({ flag: null }).success,
+  'buildZodSchema: null on a required boolean is still missing, not false');
 
 const boolTypedParse = llaSchema.safeParse({ asset_path: '/Game/x', summarize_by_class: true });
 assert(boolTypedParse.success && boolTypedParse.data.summarize_by_class === true,

@@ -17,6 +17,20 @@ function editorSummary(bytes, path) {
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const ORDINARY_PACKAGE_ROUTE = ". This tool reads only Control Rig graphs and Chooser tables. To list any package's imports and dependencies, use list_asset_imports.";
+
+/**
+ * A caller who points this tool at an ordinary asset usually wants its
+ * dependencies. Say where those are, keeping the error code; a real rig whose
+ * model version is unsupported keeps its message unchanged.
+ */
+function routeOrdinaryPackage(error, ctx, kind) {
+  const ordinaryRig = kind === 'rigvm' && error.code === 'UNSUPPORTED_RIGVM_LAYOUT'
+    && !ctx.imports.some(entry => entry.objectName === '/Script/RigVMDeveloper' || entry.classPackage === '/Script/RigVMDeveloper');
+  if (ordinaryRig || error.code === 'NOT_CHOOSER_TABLE') error.message += ORDINARY_PACKAGE_ROUTE;
+  return error;
+}
+
 export async function readPackageInspection(projectRoot, args, checkAttachment = () => {}) {
   if (args.max_pins !== undefined && (args.kind !== 'rigvm' || !Number.isInteger(args.max_pins) ||
       args.max_pins < 1 || args.max_pins > 4096)) throw new Error('max_pins requires rigvm and an integer from 1 to 4096.');
@@ -32,10 +46,14 @@ export async function readPackageInspection(projectRoot, args, checkAttachment =
   const source_sha256 = digest(bytes);
   let payload;
   if (args.kind === 'rigvm') {
-    payload = (await import('./rigvm-package.mjs')).inspectRawRigVM(ctx, args);
+    const { inspectRawRigVM } = await import('./rigvm-package.mjs');
+    try { payload = inspectRawRigVM(ctx, args); }
+    catch (error) { throw routeOrdinaryPackage(error, ctx, args.kind); }
   } else {
     const { openChooserPackage } = await import('./raw-chooser-inspection.mjs');
-    const root = openChooserPackage(ctx, args.asset_path);
+    let root;
+    try { root = openChooserPackage(ctx, args.asset_path); }
+    catch (error) { throw routeOrdinaryPackage(error, ctx, args.kind); }
     const packages = new Map([[args.asset_path, root]]);
     const hashes = new Map([[args.asset_path, source_sha256]]);
     let remaining = 64 * 1024 * 1024 - bytes.length;

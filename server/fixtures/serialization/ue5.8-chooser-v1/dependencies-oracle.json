@@ -1,0 +1,91 @@
+{
+ "engine": "5.8.4-58902052+++UE5+Release-5.8",
+ "observed_utc": "2026-12-08T00:09:13Z",
+ "method": "Unreal AssetRegistry get_dependencies and get_referencers, read by UnrealEditor-Cmd -run=pythonscript with server/fixtures/dump-asset-dependencies.py in a throwaway host project holding copies of these packages. hard: include_hard_package_references only. soft: include_soft_package_references only, which also returns build dependencies.",
+ "editor_skips_hard_dependencies_on": [
+  "/Script/CoreUObject",
+  "/Script/Engine",
+  "/Script/BlueprintGraph",
+  "/Script/UnrealEd"
+ ],
+ "editor_skip_source": "AssetRegistry/Private/AssetRegistry.cpp ScriptPackagesToSkip (UE 5.8.4)",
+ "packages": {
+  "/Game/ChooserFixture/CT_CycleLeft": {
+   "sha256": "7a6eec962a6871c5caef79cc02cf0076f091210dcf3ae669deaa685996b8c670",
+   "dependencies_hard": [
+    "/Game/ChooserFixture/CT_CycleRight",
+    "/Script/Chooser",
+    "/Script/UEMCPFixture"
+   ],
+   "dependencies_soft": [],
+   "referencers_hard": [
+    "/Game/ChooserFixture/CT_CycleRight"
+   ],
+   "referencers_soft": []
+  },
+  "/Game/ChooserFixture/CT_CycleRight": {
+   "sha256": "e48842e2d507e5578696cc387c3d7ee7523c6e4ab3e28b21f21aa70d655b3ea1",
+   "dependencies_hard": [
+    "/Game/ChooserFixture/CT_CycleLeft",
+    "/Script/Chooser",
+    "/Script/UEMCPFixture"
+   ],
+   "dependencies_soft": [],
+   "referencers_hard": [
+    "/Game/ChooserFixture/CT_CycleLeft"
+   ],
+   "referencers_soft": []
+  },
+  "/Game/ChooserFixture/CT_Routes": {
+   "sha256": "59793909a151df0f236dee326015ff8472ab3038ff3036aff7f6b8f059dd1136",
+   "dependencies_hard": [
+    "/Game/ChooserFixture/CT_Separate",
+    "/Game/ChooserFixture/Fallback",
+    "/Game/ChooserFixture/Idle",
+    "/Script/Chooser",
+    "/Script/UEMCPFixture"
+   ],
+   "dependencies_soft": [],
+   "referencers_hard": [],
+   "referencers_soft": []
+  },
+  "/Game/ChooserFixture/CT_Selection": {
+   "sha256": "8eb5fe0870d49ff1f1dbac41e8bb7fefa366398c38fa43dd1872b14a1b257cc1",
+   "dependencies_hard": [
+    "/Game/ChooserFixture/Fallback",
+    "/Game/ChooserFixture/Idle",
+    "/Game/ChooserFixture/Removed",
+    "/Script/Chooser",
+    "/Script/UEMCPFixture"
+   ],
+   "dependencies_soft": [
+    "/Game/ChooserFixture/Run"
+   ],
+   "referencers_hard": [],
+   "referencers_soft": []
+  },
+  "/Game/ChooserFixture/CT_Separate": {
+   "sha256": "8db299ffa27ca9197db9d0e88a9cc7ee6dc80a6c697843e3c0a2fc63635a7d4b",
+   "dependencies_hard": [
+    "/Game/ChooserFixture/Run",
+    "/Script/Chooser",
+    "/Script/UEMCPFixture"
+   ],
+   "dependencies_soft": [],
+   "referencers_hard": [
+    "/Game/ChooserFixture/CT_Routes"
+   ],
+   "referencers_soft": []
+  },
+  "/Game/ChooserFixture/DA_Instances": {
+   "sha256": "b49082b4f8e382df7abd9fe6d87e4820dfc5a5282f67212fb46fe0bfa564978b",
+   "dependencies_hard": [],
+   "dependencies_soft": [],
+   "referencers_hard": [],
+   "referencers_soft": []
+  }
+ },
+ "excluded": {
+  "/Game/ChooserFixture/DA_Instances": "The editor returned no dependency rows for this package in the host, which lacks its /Script/UEMCPFixture class module. Cause not traced; not compared."
+ }
+}

@@ -60,6 +60,7 @@ export {
 } from './offline-blueprint-tools.mjs';
 
 import { readSavedInspection } from './saved-inspection-snapshot.mjs';
+import { listAssetImports, findAssetReferencers } from './offline-reference-tools.mjs';
 
 export async function executeOfflineTool(toolName, params, projectRoot, readLiveBlueprintPins, checkAttachment) {
   if (!projectRoot) {
@@ -109,6 +110,14 @@ export async function executeOfflineTool(toolName, params, projectRoot, readLive
     case 'read_asset_properties':
       if (!params.asset_path) throw new Error('Missing required parameter: asset_path');
       return await readAssetProperties(projectRoot, params);
+
+    case 'list_asset_imports':
+      if (!params.asset_path) throw new Error('Missing required parameter: asset_path');
+      return await listAssetImports(projectRoot, params);
+
+    case 'find_asset_referencers':
+      if (!params.asset_path) throw new Error('Missing required parameter: asset_path');
+      return await findAssetReferencers(projectRoot, params);
 
     case 'find_blueprint_nodes':
       if (!params.asset_path) throw new Error('Missing required parameter: asset_path');
