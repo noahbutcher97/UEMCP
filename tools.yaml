@@ -239,7 +239,7 @@ toolsets:
           visible; save first. For the live editor's view use get_asset_references.
         params:
           asset_path:        { type: string, required: true, description: "Target package (/Game/Folder/Asset) or folder ending in / (/Game/Folder/). Object paths and extensions are accepted." }
-          scan_prefix:       { type: string, required: false, description: "Only look for referencers under this mounted folder (/Game/Folder or a project plugin mount). Default: /Game and every project plugin with content." }
+          scan_prefix:       { type: string, required: false, description: "Only look for referencers under this existing mounted folder (/Game/Folder or a project plugin mount); a folder that does not exist is an error. Default: /Game and every project plugin with content." }
           class_name:        { type: string, required: false, description: "Only report targets of this class, short (AnimSequence) or full (/Script/Engine.AnimSequence)." }
           only_unreferenced: { type: boolean, required: false, default: false, description: "List only targets with no referencers." }
           include_soft:      { type: boolean, required: false, default: true, description: "Count soft references (saved soft object paths). Default true." }

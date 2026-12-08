@@ -208,14 +208,30 @@ export function importPackage(imports, index) {
   return null;
 }
 
+/**
+ * Package names are FNames, which compare case-insensitively, and a saved
+ * name keeps whatever case its FName was first created with. Every
+ * package-name comparison goes through this key.
+ */
+function packageKey(name) {
+  return name.toLowerCase();
+}
+
+/** The name as the package saved it when it names the same package as the path, else the path's. */
+function savedPackageName(pathName, savedName) {
+  return savedName && packageKey(savedName) === packageKey(pathName) ? savedName : pathName;
+}
+
+/** One row per package; the first spelling seen names it. */
 function addDependency(map, pkg, usedInGame) {
-  const known = map.get(pkg);
-  if (known === undefined) map.set(pkg, usedInGame);
-  else if (known !== true && usedInGame !== false) map.set(pkg, usedInGame === true ? true : known);
+  const key = packageKey(pkg);
+  const known = map.get(key);
+  if (known === undefined) map.set(key, { package: pkg, used_in_game: usedInGame });
+  else if (known.used_in_game !== true && usedInGame !== false) known.used_in_game = usedInGame === true ? true : known.used_in_game;
 }
 
 function sortedRows(map) {
-  return [...map].sort(([a], [b]) => a.localeCompare(b)).map(([pkg, usedInGame]) => ({ package: pkg, used_in_game: usedInGame }));
+  return [...map.values()].sort((a, b) => a.package.localeCompare(b.package));
 }
 
 /**
@@ -223,18 +239,19 @@ function sortedRows(map) {
  * package saved no dependency flags; the editor then treats every reference as used.
  */
 export function packageDependencies({ summary, imports, softPackages, flags }) {
-  const self = summary.packageName;
+  const self = summary.packageName ? packageKey(summary.packageName) : null;
+  const other = pkg => pkg && packageKey(pkg) !== self;
   const hard = new Map();
   imports.forEach((_, i) => {
     const pkg = importPackage(imports, i);
-    if (pkg && pkg !== self) addDependency(hard, pkg, flags ? flags.importUsedInGame[i] : null);
+    if (other(pkg)) addDependency(hard, pkg, flags ? flags.importUsedInGame[i] : null);
   });
   const soft = new Map();
   softPackages.forEach((pkg, i) => {
-    if (pkg && pkg !== self) addDependency(soft, pkg, flags ? flags.softUsedInGame[i] : null);
+    if (other(pkg)) addDependency(soft, pkg, flags ? flags.softUsedInGame[i] : null);
   });
   const build = new Map();
-  for (const pkg of flags?.build ?? []) if (pkg && pkg !== self) addDependency(build, pkg, false);
+  for (const pkg of flags?.build ?? []) if (other(pkg)) addDependency(build, pkg, false);
   return { hard: sortedRows(hard), soft: sortedRows(soft), build: sortedRows(build) };
 }
 
@@ -309,6 +326,7 @@ async function cachedDependencies(diskPath) {
   const entry = {
     mtimeMs: stats.mtimeMs,
     sizeBytes: stats.size,
+    packageName: header.summary.packageName || null,
     assetClass: header.assetClass,
     deps: packageDependencies(header),
   };
@@ -403,7 +421,12 @@ async function resolveTargets(mounts, assetPath) {
   return { folder: false, targets: [{ package: packageName, file }] };
 }
 
-function resolveScanRoots(mounts, scanPrefix) {
+/**
+ * The folders to scan for referencers. A scan_prefix that is not an existing
+ * folder throws ENOENT: scanning nothing would report "no referencers" from a
+ * scan that read no packages.
+ */
+async function resolveScanRoots(mounts, scanPrefix) {
   if (scanPrefix === undefined || scanPrefix === null) {
     return [...mounts].map(([mount, contentDir]) => ({ mount, contentDir, root: contentDir }));
   }
@@ -414,7 +437,13 @@ function resolveScanRoots(mounts, scanPrefix) {
     throw new Error(`scan_prefix ${scanPrefix} is not under a project mount. Project mounts: ${[...mounts.keys()].map(m => `/${m}/`).join(', ')}`);
   }
   const rest = parts.rest.replace(/\/+$/, '');
-  return [{ mount: parts.mount, contentDir, root: rest ? join(contentDir, ...rest.split('/')) : contentDir }];
+  const root = rest ? join(contentDir, ...rest.split('/')) : contentDir;
+  if (!(await isDirectory(root))) {
+    throw Object.assign(new Error(
+      `scan_prefix ${scanPrefix} is not a folder in the project. Pass an existing folder such as /${parts.mount}/Folder/, or leave scan_prefix out to scan every project mount.`,
+    ), { code: 'ENOENT' });
+  }
+  return [{ mount: parts.mount, contentDir, root }];
 }
 
 /** Short names match the segment after the last dot, as query_asset_registry does. */
@@ -439,10 +468,10 @@ async function mapConcurrent(items, limit, fn) {
 
 const KIND_ORDER = { hard: 0, soft: 1, build: 2 };
 
-function addReferencer(byTarget, target, referencer, kind, usedInGame) {
-  const rows = byTarget.get(target);
-  const known = rows.get(referencer);
-  if (!known) { rows.set(referencer, { package: referencer, kind, used_in_game: usedInGame }); return; }
+function addReferencer(byTarget, targetKey, referencer, kind, usedInGame) {
+  const rows = byTarget.get(targetKey);
+  const known = rows.get(packageKey(referencer));
+  if (!known) { rows.set(packageKey(referencer), { package: referencer, kind, used_in_game: usedInGame }); return; }
   if (KIND_ORDER[kind] < KIND_ORDER[known.kind]) known.kind = kind;
   if (known.used_in_game !== true && usedInGame !== false) known.used_in_game = usedInGame === true ? true : known.used_in_game;
 }
@@ -474,7 +503,7 @@ export async function findAssetReferencers(projectRoot, params) {
   // Engine content cannot depend on project content, so it is never scanned.
   const mounts = buildMountTable({ projectRoot });
   const { folder, targets } = await resolveTargets(mounts, params.asset_path);
-  const scanRoots = resolveScanRoots(mounts, params.scan_prefix);
+  const scanRoots = await resolveScanRoots(mounts, params.scan_prefix);
 
   const found = [];
   for (const scanRoot of scanRoots) {
@@ -484,37 +513,43 @@ export async function findAssetReferencers(projectRoot, params) {
   }
   const scanned = found.slice(0, maxScan);
 
-  const byTarget = new Map(targets.map(({ package: pkg }) => [pkg, new Map()]));
+  // Targets and referencers are matched by packageKey, so a name spelled in
+  // another case (in asset_path, scan_prefix or a saved reference) is the same package.
+  const byTarget = new Map(targets.map(({ package: pkg }) => [packageKey(pkg), new Map()]));
   const unreadable = [];
   const outcomes = await mapConcurrent(scanned, SCAN_CONCURRENCY, async ({ file, referencer }) => {
     try { return { referencer, ...(await cachedDependencies(file)) }; }
     catch (error) { return { referencer, error: error.message }; }
   });
   let reparsed = 0;
-  const classByPackage = new Map();
+  const targetEntries = new Map();
   for (const outcome of outcomes) {
     if (outcome.error) { unreadable.push({ package: outcome.referencer, error: outcome.error }); continue; }
     if (outcome.reparsed) reparsed++;
-    const { referencer, entry } = outcome;
-    if (byTarget.has(referencer)) classByPackage.set(referencer, entry.assetClass);
+    const { entry } = outcome;
+    const referencer = savedPackageName(outcome.referencer, entry.packageName);
+    const referencerKey = packageKey(referencer);
+    if (byTarget.has(referencerKey)) targetEntries.set(referencerKey, entry);
     const kinds = includeSoft ? ['hard', 'soft', 'build'] : ['hard', 'build'];
     for (const kind of kinds) {
       for (const dep of entry.deps[kind]) {
-        if (dep.package !== referencer && byTarget.has(dep.package)) addReferencer(byTarget, dep.package, referencer, kind, dep.used_in_game);
+        const depKey = packageKey(dep.package);
+        if (depKey !== referencerKey && byTarget.has(depKey)) addReferencer(byTarget, depKey, referencer, kind, dep.used_in_game);
       }
     }
   }
 
   // Targets the scan did not cover (outside scan_prefix) still need a class label.
   for (const { package: pkg, file } of targets) {
-    if (classByPackage.has(pkg)) continue;
-    try { classByPackage.set(pkg, (await cachedDependencies(file)).entry.assetClass); }
-    catch { classByPackage.set(pkg, null); }
+    if (targetEntries.has(packageKey(pkg))) continue;
+    try { targetEntries.set(packageKey(pkg), (await cachedDependencies(file)).entry); }
+    catch { targetEntries.set(packageKey(pkg), null); }
   }
 
   const rows = targets
-    .filter(({ package: pkg }) => classMatches(classByPackage.get(pkg), params.class_name))
-    .map(({ package: pkg }) => targetRow(pkg, classByPackage.get(pkg), byTarget.get(pkg)));
+    .map(({ package: pkg }) => ({ key: packageKey(pkg), entry: targetEntries.get(packageKey(pkg)), pkg }))
+    .filter(({ entry }) => classMatches(entry?.assetClass, params.class_name))
+    .map(({ key, entry, pkg }) => targetRow(savedPackageName(pkg, entry?.packageName), entry?.assetClass, byTarget.get(key)));
   const listed = params.only_unreferenced ? rows.filter(row => row.referencer_count === 0) : rows;
   const scanComplete = scanned.length === found.length && unreadable.length === 0;
 

@@ -54,7 +54,7 @@ asset-registry block), `dependency_flags` (`saved`, `not_saved` or `unreadable`)
 | Parameter | Meaning |
 |---|---|
 | `asset_path` (required) | One package (`/Game/Folder/Asset`; an object path or extension is accepted), or a folder ending in `/` (`/Game/Folder/`) to report every package under it. |
-| `scan_prefix` | Look for referencers only under this mounted folder. Default: `/Game/` and every project plugin with content. |
+| `scan_prefix` | Look for referencers only under this mounted folder, which must exist. Default: `/Game/` and every project plugin with content. |
 | `class_name` | Report only targets of this class, short or full name, as `query_asset_registry` matches classes. |
 | `only_unreferenced` | List only targets with no referencers. |
 | `include_soft` | Count soft references (default true). |
@@ -65,6 +65,12 @@ Each target row has `package`, `class_name`, `referencer_count`,
 `in_game_referencer_count` and `referencers` (`package`, `kind`, `used_in_game`).
 A package that references a target in two ways is listed once, with the
 strongest kind (`hard`, then `soft`, then `build`).
+
+Package names match without regard to case, as Unreal compares them (they are
+FNames). A target or `scan_prefix` spelled in another case finds the same
+packages where the file system does (Windows), and a reference saved in another
+case than the file on disk still counts. Rows name each package as its own header
+saved it.
 
 The response also reports `unreferenced_count`, `unreferenced_in_game_count`,
 `total_scanned`, `reparsed` (packages read from disk rather than the cache),
@@ -80,7 +86,9 @@ Both tools declare `strict_arguments`, so a misspelled parameter (for example
 
 A path that names no saved package or folder is a tool error (`Asset not found:
 <path>`), never an empty result. A path outside the project's mounts, a relative
-path or one containing `..` is refused with the accepted form. An
+path or one containing `..` is refused with the accepted form. A `scan_prefix`
+that is not an existing folder is a tool error too: scanning nothing would report
+"no referencers" from a scan that read no packages. An
 unreadable package found during a scan is reported in `unreadable` and does not
 fail the call.
 
@@ -172,7 +180,9 @@ next change.
   headers) cover a montage that plays a sequence (the montage is the sequence's
   referencer), an asset with no importers, a folder prefix with class and
   unreferenced filters, paging, soft and editor-only references, a level, project
-  plugin content, a missing package or folder (tool error), malformed paths, cache
+  plugin content, a missing package or folder (tool error), a missing
+  `scan_prefix` (tool error), package names in another case (in the target, the
+  folder, `scan_prefix` and a saved reference), malformed paths, cache
   revalidation after a resave, `max_scan` and an unreadable package.
 - **Editor comparison.** UE 5.8.4's asset registry, queried headlessly with
   `server/fixtures/dump-asset-dependencies.py`, recorded the dependencies and
@@ -185,7 +195,8 @@ next change.
   referencers). The editor returned no dependency rows at all for
   `DA_Instances` in the host project, which lacks that asset's native class module;
   the cause was not traced and the package is excluded from the comparison.
-- Through the real MCP server: both tools are listed and callable, a missing path
+- Through the real MCP server: both tools are listed and callable, a stringified
+  `"false"` means false and a `null` boolean takes its default, a missing path
   returns `isError`, an undeclared argument is refused, and `read_package_inspection`
   without `kind` returns a tool error.
 

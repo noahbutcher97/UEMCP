@@ -232,6 +232,13 @@ try {
     await assert.rejects(call('find_asset_referencers', { asset_path: '/Game/Anim/AS_Swing', scan_prefix: '/Engine/' }, root), /not under a project mount/);
   });
 
+  await check('referencers: a scan_prefix that is not an existing folder is an error, not an empty complete scan', async () => {
+    for (const scan_prefix of ['/Game/Missing/', '/Game/Missing', '/Game/Anim/AS_Swing', '/RefPlugin/Missing/']) {
+      await assert.rejects(call('find_asset_referencers', { asset_path: '/Game/Anim/AS_Orphan', scan_prefix }, root),
+        error => error.code === 'ENOENT' && error.message.includes(`scan_prefix ${scan_prefix}`), scan_prefix);
+    }
+  });
+
   // ── cache and incomplete scans ──────────────────────────────
   await check('referencers: a repeat scan reuses headers, and a resaved package is reread', async () => {
     resetOfflineAssetCache();
@@ -286,6 +293,65 @@ try {
 } finally {
   resetOfflineAssetCache();
   cleanupCanonicalScratchRoot(root, SCRATCH_PREFIX);
+}
+
+// ── Package names compare without regard to case ──────────────
+//
+// Unreal package names are FNames, which compare case-insensitively, and a
+// saved reference keeps whatever case its FName was first created with. A
+// target spelled in another case, or a reference saved in another case, is the
+// same package; matching them case-sensitively reports a used asset as unused.
+
+const caseRoot = createCanonicalScratchRoot(SCRATCH_PREFIX);
+try {
+  writeFileSync(join(caseRoot, 'RefFixture.uproject'), '{"FileVersion":3}\n');
+  for (const name of ['AS_Swing', 'AS_Kick', 'AS_Orphan']) writePackage(caseRoot, `/Game/Anim/${name}`, { assetClass: SEQ });
+  writePackage(caseRoot, '/Game/Anim/AM_Swing', { assetClass: '/Script/Engine.AnimMontage', imports: importsOf(refTo('/Game/Anim/AS_Swing', 'AnimSequence')) });
+  // A reference saved in another case than the file on disk.
+  writePackage(caseRoot, '/Game/Data/DA_Kicks', { softPackages: [{ package: '/Game/anim/as_kick' }] });
+  resetOfflineAssetCache();
+  // Whether this file system finds a file under another case (Windows, macOS by default).
+  const caseInsensitiveFs = (() => { try { readFileSync(join(caseRoot, 'Content', 'anim', 'as_swing.uasset')); return true; } catch { return false; } })();
+
+  await check('case: a reference saved in another case still counts as a referencer', async () => {
+    const result = await call('find_asset_referencers', { asset_path: '/Game/Anim/AS_Kick' }, caseRoot);
+    assert.equal(result.scan_complete, true);
+    assert.deepEqual(result.targets[0].referencers, [{ package: '/Game/Data/DA_Kicks', kind: 'soft', used_in_game: true }]);
+    const unused = await call('find_asset_referencers', { asset_path: '/Game/Anim/', only_unreferenced: true }, caseRoot);
+    assert.deepEqual(unused.targets.map(row => row.package), ['/Game/Anim/AM_Swing', '/Game/Anim/AS_Orphan']);
+  });
+
+  await check('case: a target path in another case names the same package, in its saved case', async () => {
+    if (!caseInsensitiveFs) {
+      await assert.rejects(call('find_asset_referencers', { asset_path: '/Game/anim/as_swing' }, caseRoot), error => error.code === 'ENOENT');
+      return;
+    }
+    const exact = await call('find_asset_referencers', { asset_path: '/Game/Anim/AS_Swing' }, caseRoot);
+    const other = await call('find_asset_referencers', { asset_path: '/Game/anim/as_swing' }, caseRoot);
+    assert.equal(other.scan_complete, true);
+    assert.deepEqual(other.targets, exact.targets);
+    assert.equal(other.targets[0].package, '/Game/Anim/AS_Swing');
+    assert.equal(other.targets[0].referencer_count, 1);
+    const unused = await call('find_asset_referencers', { asset_path: '/Game/anim/as_swing', only_unreferenced: true }, caseRoot);
+    assert.equal(unused.total_listed, 0, 'a referenced package is not listed as unreferenced');
+  });
+
+  await check('case: a folder and scan_prefix in another case match the same packages', async () => {
+    if (!caseInsensitiveFs) return;
+    const folder = await call('find_asset_referencers', { asset_path: '/Game/ANIM/', only_unreferenced: true }, caseRoot);
+    assert.deepEqual(folder.targets.map(row => row.package), ['/Game/Anim/AM_Swing', '/Game/Anim/AS_Orphan']);
+    const narrowed = await call('find_asset_referencers', { asset_path: '/Game/Anim/AS_Kick', scan_prefix: '/Game/data/' }, caseRoot);
+    assert.deepEqual(narrowed.targets[0].referencers.map(row => row.package), ['/Game/Data/DA_Kicks']);
+  });
+
+  await check('case: a package does not count as its own referencer under another case', async () => {
+    writePackage(caseRoot, '/Game/Anim/AS_Self', { assetClass: SEQ, softPackages: [{ package: '/Game/anim/as_self' }] });
+    const result = await call('find_asset_referencers', { asset_path: '/Game/Anim/AS_Self' }, caseRoot);
+    assert.equal(result.targets[0].referencer_count, 0);
+  });
+} finally {
+  resetOfflineAssetCache();
+  cleanupCanonicalScratchRoot(caseRoot, SCRATCH_PREFIX);
 }
 
 // ── Editor oracle comparisons ─────────────────────────────────
