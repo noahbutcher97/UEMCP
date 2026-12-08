@@ -88,6 +88,12 @@ export function buildZodSchema(params) {
       }
     }
 
+    // A boolean sent as null is not set: the default applies, and a required
+    // boolean is still missing. Outside the default so the default sees undefined.
+    if (def.type === 'boolean') {
+      field = z.preprocess(val => (val === null ? undefined : val), field);
+    }
+
     schema[name] = field;
   }
   return schema;

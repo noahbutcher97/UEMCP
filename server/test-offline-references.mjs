@@ -465,6 +465,14 @@ try {
       assert.equal(payload.include_soft, false);
       assert.equal(payload.total_listed, 6, 'every target listed, not only the unreferenced');
     });
+    await check('wire: a boolean sent as null takes its default', async () => {
+      const response = await callTool('find_asset_referencers', { asset_path: '/Game/Anim/AS_Soft', only_unreferenced: null, include_soft: null });
+      assert.notEqual(response.result.isError, true, response.result.content?.[0]?.text);
+      const payload = JSON.parse(response.result.content[0].text);
+      assert.equal(payload.include_soft, true, 'include_soft defaults to true');
+      assert.equal(payload.only_unreferenced, false);
+      assert.equal(payload.targets[0].referencer_count, 1, 'the soft referencer is counted');
+    });
     await check('wire: a missing path is an isError tool result naming the path', async () => {
       for (const name of ['find_asset_referencers', 'list_asset_imports']) {
         const response = await callTool(name, { asset_path: '/Game/Anim/AS_Missing' });
