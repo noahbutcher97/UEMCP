@@ -6,7 +6,7 @@
 // bounded process runner, and parses the exported report.
 // Exit: 0 pass · 1 failures/not-run · 2 preflight/config · 3 timeout · 4 no tests
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -142,6 +142,66 @@ export function buildEditorCommand({ engineRoot, uprojectPath, filter, reportDir
   };
 }
 
+// Where Unreal looks for the UEMCP plugin, read in UE 5.8 UnrealBuildTool:
+// - ProjectDescriptor.cs: AdditionalPluginDirectories entries are combined
+//   with the .uproject's directory (absolute entries stay absolute).
+// - EpicGames.Build PluginsBase.EnumeratePluginsInternal: each plugin root is
+//   searched through its child directories, recursively, stopping in any
+//   directory that holds a .uplugin or a .ubtignore.
+// - UEBuildTarget.GetBaseOutputDirectory: a plugin from an additional
+//   directory is External, and a shared-environment editor build writes its
+//   modules to the project's Binaries; otherwise a module lands in its own
+//   plugin's Binaries.
+const PLUGIN_NAME = 'UEMCP';
+const PLUGIN_DLL = 'UnrealEditor-UEMCP.dll';
+
+function findPluginDescriptors(root, found, seen) {
+  let entries;
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const child = join(root, entry.name);
+    let isDir = entry.isDirectory();
+    // A submodule or shared checkout is often mounted through a junction or symlink.
+    if (!isDir && entry.isSymbolicLink()) { try { isDir = statSync(child).isDirectory(); } catch { isDir = false; } }
+    if (!isDir) continue;
+    let identity;
+    try { identity = normalizeComparisonPath(realpathSync(child)); } catch { continue; }
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    let files;
+    try { files = readdirSync(child); } catch { continue; }
+    const descriptors = files.filter(name => name.toLowerCase().endsWith('.uplugin'));
+    if (descriptors.length || files.includes('.ubtignore')) {
+      for (const name of descriptors) if (name.toLowerCase() === `${PLUGIN_NAME.toLowerCase()}.uplugin`) found.push(child);
+      continue;
+    }
+    findPluginDescriptors(child, found, seen);
+  }
+}
+
+/**
+ * Resolve the UEMCP editor module for a project the way Unreal finds it:
+ * <project>/Plugins first, then each AdditionalPluginDirectories entry.
+ * Returns { dll, pluginDirs, roots, candidates }; dll is null when no
+ * candidate exists, and pluginDirs is empty when no UEMCP.uplugin was found.
+ */
+export function resolvePluginBinary(uprojectPath, descriptor = {}) {
+  const projectDir = dirname(uprojectPath);
+  const extra = Array.isArray(descriptor?.AdditionalPluginDirectories) ? descriptor.AdditionalPluginDirectories : [];
+  const roots = [join(projectDir, 'Plugins'), ...extra.filter(dir => typeof dir === 'string' && dir).map(dir => resolve(projectDir, dir))];
+  const pluginDirs = [];
+  const seen = new Set();
+  for (const root of roots) findPluginDescriptors(root, pluginDirs, seen);
+  // The fixed Plugins/UEMCP path the runner always used stays the first
+  // candidate, so a host that ships a built Plugins/UEMCP resolves as before.
+  const candidates = [join(projectDir, 'Plugins', PLUGIN_NAME, 'Binaries', 'Win64', PLUGIN_DLL)];
+  const add = path => { if (!candidates.some(known => normalizeComparisonPath(known) === normalizeComparisonPath(path))) candidates.push(path); };
+  for (const dir of pluginDirs) add(join(dir, 'Binaries', 'Win64', PLUGIN_DLL));
+  // The project's Binaries holds UEMCP only when a found plugin was built into it.
+  if (pluginDirs.length) add(join(projectDir, 'Binaries', 'Win64', PLUGIN_DLL));
+  return { dll: candidates.find(path => existsSync(path)) ?? null, pluginDirs, roots, candidates };
+}
+
 function pickTarget(args) {
   if (args.uproject) return { uprojectPath: resolve(args.uproject), targetAlias: null };
   const targets = readProjectTargets({ repoRoot: REPO_ROOT, profile: args.profile ?? undefined });
@@ -247,13 +307,22 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
     const uproject = JSON.parse(readFileSync(uprojectPath, 'utf8'));
     const engineRoot = args.engineRoot ?? resolveEngineRootForProject({ engineAssociation: uproject.EngineAssociation, env, existsImpl: existsSync });
     if (!engineRoot) { console.error(`[ERROR] no engine root: set UE_ENGINE_ROOT or pass --engine-root (EngineAssociation=${uproject.EngineAssociation})`); return finish(2, ['native preflight failed']); }
-    const dll = join(dirname(uprojectPath), 'Plugins', 'UEMCP', 'Binaries', 'Win64', 'UnrealEditor-UEMCP.dll');
-    if (!existsSync(dll)) { console.error(`[ERROR] plugin DLL not built: ${dll} (run Build.bat; verify-deploy.bat reports NEEDS-BUILD)`); return finish(2, ['native preflight failed']); }
+    const plugin = resolvePluginBinary(uprojectPath, uproject);
+    const dll = plugin.dll;
+    if (!dll) {
+      if (!plugin.pluginDirs.length && !existsSync(join(dirname(uprojectPath), 'Plugins', PLUGIN_NAME))) {
+        console.error(`[ERROR] plugin not found: no ${PLUGIN_NAME}.uplugin under ${plugin.roots.join(', ')} (Plugins/ and the .uproject's AdditionalPluginDirectories)`);
+      } else {
+        console.error(`[ERROR] plugin DLL not built: none of ${plugin.candidates.join(', ')} exists (run Build.bat; verify-deploy.bat reports NEEDS-BUILD)`);
+      }
+      return finish(2, ['native preflight failed']);
+    }
     const command = buildEditorCommand({ engineRoot, uprojectPath, filter: args.filter, reportDir,
       rendered: requireRenderer, extraArgs: args.extraArgs });
     if (args.failureEvidenceDir) configureFailureEvidence(args.failureEvidenceDir, command, reportDir);
     console.log(`Target : ${uprojectPath}${target.targetAlias ? ` (${target.targetAlias})` : ''}`);
     console.log(`Engine : ${engineRoot}`);
+    console.log(`Plugin : ${dll}`);
     console.log(`Filter : ${args.filter}`);
     console.log(`Report : ${reportDir}`);
     if (args.dryRun) { console.log(`Command: "${command.file}" ${command.args.map(a => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`); return 0; }
