@@ -122,6 +122,54 @@ function runGit(cwd, args) {
   }
 }
 
+// BUG-12: a container folder above the project is not a codename. Each case
+// attaches a private project under a generic parent; only the project stem
+// may be registered.
+{
+  const root = makeTempRoot();
+  try {
+    const repoRoot = join(root, 'repo');
+    const containers = ['worktrees', 'Tests', 'temp', 'tmp', 'Projects', 'Samples', 'Unreal Projects', 'Work-Trees', '.worktrees'];
+    for (const container of containers) {
+      const result = registerProjectCodenames({
+        projectRoot: join(root, container, 'ZXQCodename7'),
+        repoRoot,
+        stderr: { write() {} },
+      });
+      t.assert(!result.registered.includes(container) && result.skipped.includes(container),
+        `BUG-12: container parent "${container}" is not registered (got ${result.registered.join(',')})`);
+    }
+    const ledger = readFileSync(join(repoRoot, '.git', 'info', 'known-test-targets.txt'), 'utf8');
+    const names = ledger.split(/\r?\n/).filter(line => line && !line.startsWith('#'));
+    t.assert(names.join(',') === 'ZXQCodename7',
+      `BUG-12: only the project stem reaches the ledger (got ${names.join(',')})`);
+
+    const wrapped = registerProjectCodenames({
+      projectRoot: join(root, 'ZXQWrapper7', 'Game'),
+      repoRoot,
+      stderr: { write() {} },
+    });
+    t.assert(wrapped.registered.join(',') === 'ZXQWrapper7',
+      `BUG-12: a named wrapper above a generic project folder is still registered (got ${wrapped.registered.join(',')})`);
+  } finally {
+    cleanup(root);
+  }
+}
+
+{
+  const root = makeTempRoot();
+  try {
+    runGit(root, ['init']);
+    const cli = join(repoRoot, 'server', 'register-deployment-codenames.mjs');
+    const run = runProcess(process.execPath, [cli, root, 'ZXQDeployName7', 'worktrees'], { cwd: repoRoot });
+    const rules = readFileSync(resolveGitInfoPath(root, 'info/forbidden-tokens'), 'utf8');
+    t.assert(run.status === 0 && /^ZXQDeployName7$/m.test(rules) && !/worktrees/i.test(rules),
+      `BUG-12: setup and sync skip a generic parent folder (got ${JSON.stringify(rules)})`);
+  } finally {
+    cleanup(root);
+  }
+}
+
 {
   const root = makeTempRoot();
   try {
