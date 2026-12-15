@@ -11,7 +11,7 @@ import { listEditorProcesses } from './editor-processes.mjs';
 import { createProcessRunner } from './deployment/process-runner.mjs';
 import { TestRunner } from './test-helpers.mjs';
 import { parseAutomationReport, summarizeReport, reportExitCode } from './native-test-report.mjs';
-import { buildEditorCommand, resolveEngineRootForProject, parseRunnerArgs, stripBom, loadReport, applyExtraArgs, main } from './run-native-tests.mjs';
+import { buildEditorCommand, resolveEngineRootForProject, parseRunnerArgs, stripBom, loadReport, applyExtraArgs, main, resolvePluginBinary } from './run-native-tests.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = name => JSON.parse(readFileSync(join(here, 'fixtures', 'native-tests', name), 'utf8'));
@@ -411,6 +411,89 @@ try {
   t.assert(conflict === 2, 'same-project editor blocks required launch');
 } finally {
   rmSync(fakeHost, { recursive: true, force: true });
+}
+
+// BUG-13: the preflight finds UEMCP wherever Unreal does. A project that
+// mounts the plugin through AdditionalPluginDirectories (a tools folder, or a
+// submodule outside the project) used to fail with exit 2 "plugin DLL not
+// built" because only <project>/Plugins/UEMCP was checked.
+const layoutRoot = mkdtempSync(join(tmpdir(), 'uemcp-native-layout-'));
+try {
+  const writeFile = (path, text = '') => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+  const host = (name, descriptor) => {
+    const dir = join(layoutRoot, name, 'Host');
+    const uproject = join(dir, 'Host.uproject');
+    writeFile(uproject, JSON.stringify({ EngineAssociation: '5.8', ...descriptor }));
+    return { dir, uproject };
+  };
+  const dllUnder = dir => join(dir, 'Binaries', 'Win64', 'UnrealEditor-UEMCP.dll');
+  const preflight = async uproject => {
+    const errors = [];
+    const originalError = console.error, originalLog = console.log;
+    console.error = (...parts) => errors.push(parts.join(' '));
+    console.log = () => {};
+    let exitCode;
+    try {
+      exitCode = await main(['--uproject', uproject, '--engine-root', layoutRoot, '--report-dir', join(dirname(uproject), 'reports'), '--dry-run'], { listEditors: () => [] });
+    } finally {
+      console.error = originalError;
+      console.log = originalLog;
+    }
+    return { exitCode, errors: errors.join('\n') };
+  };
+
+  // A plugin under a tools folder, built into its own Binaries.
+  const tools = host('tools', { AdditionalPluginDirectories: ['Tools/UEMCP'] });
+  const toolsPlugin = join(tools.dir, 'Tools', 'UEMCP', 'plugin');
+  writeFile(join(toolsPlugin, 'UEMCP.uplugin'), '{}');
+  writeFile(dllUnder(toolsPlugin), 'fake');
+  let run = await preflight(tools.uproject);
+  t.assert(run.exitCode === 0, 'BUG-13: preflight accepts UEMCP mounted through AdditionalPluginDirectories', run.errors);
+  t.assert(resolvePluginBinary(tools.uproject, { AdditionalPluginDirectories: ['Tools/UEMCP'] }).dll === dllUnder(toolsPlugin), 'BUG-13: resolver returns the additional directory plugin DLL');
+
+  // A submodule outside the project whose editor build wrote the module to the project's Binaries.
+  const outside = host('outside', { AdditionalPluginDirectories: ['../vendor'] });
+  writeFile(join(outside.dir, '..', 'vendor', 'UEMCP', 'plugin', 'UEMCP.uplugin'), '{}');
+  writeFile(dllUnder(outside.dir), 'fake');
+  run = await preflight(outside.uproject);
+  t.assert(run.exitCode === 0, 'BUG-13: preflight accepts an external plugin built into the project Binaries', run.errors);
+
+  // The classic layout and a nested Plugins/ folder keep working.
+  const classic = host('classic', {});
+  writeFile(join(classic.dir, 'Plugins', 'UEMCP', 'UEMCP.uplugin'), '{}');
+  writeFile(dllUnder(join(classic.dir, 'Plugins', 'UEMCP')), 'fake');
+  run = await preflight(classic.uproject);
+  t.assert(run.exitCode === 0, 'BUG-13: classic Plugins/UEMCP layout still passes', run.errors);
+  const nested = host('nested', {});
+  writeFile(join(nested.dir, 'Plugins', 'Vendor', 'UEMCP', 'UEMCP.uplugin'), '{}');
+  writeFile(dllUnder(join(nested.dir, 'Plugins', 'Vendor', 'UEMCP')), 'fake');
+  run = await preflight(nested.uproject);
+  t.assert(run.exitCode === 0, 'BUG-13: a plugin nested under Plugins/ is found like UBT finds it', run.errors);
+
+  // A found plugin with no built module fails clearly and names where it looked.
+  const unbuilt = host('unbuilt', { AdditionalPluginDirectories: ['Tools/UEMCP'] });
+  writeFile(join(unbuilt.dir, 'Tools', 'UEMCP', 'plugin', 'UEMCP.uplugin'), '{}');
+  run = await preflight(unbuilt.uproject);
+  t.assert(run.exitCode === 2 && /plugin DLL not built/.test(run.errors) && run.errors.includes(dllUnder(join(unbuilt.dir, 'Tools', 'UEMCP', 'plugin'))),
+    'BUG-13: unbuilt plugin fails with the candidate DLL paths', run.errors);
+
+  // No UEMCP anywhere fails as "not found", not as "not built", and a DLL in the
+  // project Binaries alone does not count without a plugin descriptor.
+  const absent = host('absent', { AdditionalPluginDirectories: ['Tools/Other'] });
+  writeFile(join(absent.dir, 'Tools', 'Other', 'Other', 'Other.uplugin'), '{}');
+  writeFile(dllUnder(absent.dir), 'stale');
+  run = await preflight(absent.uproject);
+  t.assert(run.exitCode === 2 && /plugin not found: no UEMCP\.uplugin/.test(run.errors) && run.errors.includes(join(absent.dir, 'Tools', 'Other')),
+    'BUG-13: a project without UEMCP fails with the searched roots', run.errors);
+
+  // A .ubtignore folder is skipped, as UBT skips it.
+  const ignored = host('ignored', {});
+  writeFile(join(ignored.dir, 'Plugins', 'Disabled', '.ubtignore'));
+  writeFile(join(ignored.dir, 'Plugins', 'Disabled', 'UEMCP', 'UEMCP.uplugin'), '{}');
+  writeFile(dllUnder(join(ignored.dir, 'Plugins', 'Disabled', 'UEMCP')), 'fake');
+  t.assert(resolvePluginBinary(ignored.uproject, {}).dll === null, 'BUG-13: plugins under a .ubtignore folder are not used');
+} finally {
+  rmSync(layoutRoot, { recursive: true, force: true });
 }
 
 process.exit(t.summary() === 0 ? 0 : 1);
