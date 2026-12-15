@@ -1411,6 +1411,16 @@ const UE5_RELEASE_VERSION_KEY = '425e9bd8464dbd24a8ac1284791764df';
 // UE5ReleaseStreamObjectVersions.inl:118.
 const SINGLE_PRECISION_FLOAT_PIN_DEFAULTS_VERSION = 36;
 
+// FFortniteMainBranchObjectVersion's GUID, byte-swapped per uint32:
+// 601D1886-AC644F84-AA16D3DE-0DEAC7D6.
+const FORTNITE_MAIN_VERSION_KEY = '86181d60844f64acded316aad6c7ea0d';
+
+// FFortniteMainBranchObjectVersion::AddDevNotesToFText — the version that
+// added an editor-only FString DevNotes after a Base-history FText's
+// SourceString (FTextHistory_Base::Serialize, TextHistory.cpp).
+// FortniteMainBranchObjectVersions.inl:794.
+const FTEXT_DEV_NOTES_VERSION = 260;
+
 /**
  * Which optional fields does this package's pin layout contain?
  *
@@ -1421,7 +1431,7 @@ const SINGLE_PRECISION_FLOAT_PIN_DEFAULTS_VERSION = 36;
  * predates the field and must NOT be given the skip.
  *
  * @param {{customVersions?: Array<{key: string, version: number}>}} summary
- * @returns {{hasSourceIndex: boolean}}
+ * @returns {{hasSourceIndex: boolean, hasSinglePrecisionFloatPinDefaults: boolean, hasFTextDevNotes: boolean}}
  */
 /**
  * How does this package lay out its tagged-property stream?
@@ -1458,6 +1468,10 @@ export function pinBlockLayoutForPackage(summary) {
     // desyncing from pin 0 onward.
     hasSinglePrecisionFloatPinDefaults:
       versionFor(UE5_RELEASE_VERSION_KEY) >= SINGLE_PRECISION_FLOAT_PIN_DEFAULTS_VERSION,
+    // A Base-history FText (a pin's FriendlyName or DefaultTextValue) carries
+    // a trailing DevNotes FString from this version on. Without it the reader
+    // stops 4 bytes early and the rest of the pin array desyncs.
+    hasFTextDevNotes: versionFor(FORTNITE_MAIN_VERSION_KEY) >= FTEXT_DEV_NOTES_VERSION,
   };
 }
 
@@ -1653,7 +1667,7 @@ function readPinBody(cur, names, exportEnd, opts = {}) {
   // the (node_guid, pin_name) tuple still matches across the divide.
   const pin_name = readFNameAtCursor(cur, names);
   // FText PinFriendlyName.
-  skipFText(cur);
+  skipFText(cur, opts);
   // int32 SourceIndex — present only when the PACKAGE says so. See
   // pinBlockLayoutForPackage: skipping it unconditionally eats 4 bytes of the
   // next field on any package saved before the gate, and every later pin
@@ -1679,7 +1693,7 @@ function readPinBody(cur, names, exportEnd, opts = {}) {
     defaultObject = opts.resolve?.(defaultObjectIndex) ?? { packageIndex: defaultObjectIndex };
   }
   // FText DefaultTextValue.
-  const defaultTextValue = readFText(cur);
+  const defaultTextValue = readFText(cur, opts);
   // SerializePinArray LinkedTo (resolveType=LinkedTo) — capture for CP3.
   const linked_to_raw = readPinReferenceArray(cur);
   const sub_pins_raw = readPinReferenceArray(cur);
@@ -1740,6 +1754,7 @@ function skipFString(cur) {
  *     if true: FString CultureInvariantString
  *   if HistoryType == Base(0):
  *     FString Namespace + FString Key + FString SourceString
+ *     + FString DevNotes when opts.hasFTextDevNotes (FortniteMain >= 260)
  *   other types: throws (unhandled)
  *
  * Pin FriendlyName + DefaultTextValue overwhelmingly use None or Base.
@@ -1756,13 +1771,13 @@ function skipFString(cur) {
  *
  * Per `operator<<(FStructuredArchive::FSlot, FFormatArgumentValue&)`.
  */
-function skipFormatArgumentValue(cur) {
+function skipFormatArgumentValue(cur, opts) {
   const type = cur.readInt8();
   switch (type) {
     case 0: case 1: case 5: cur.skip(8); return; // Int / UInt / Gender
     case 2: cur.skip(4); return;                 // Float
     case 3: cur.skip(8); return;                 // Double
-    case 4: readFText(cur); return;              // Text — recursive
+    case 4: readFText(cur, opts); return;        // Text — recursive
     default:
       throw new Error(`unsupported FFormatArgumentValue type=${type} at offset ${cur.tell() - 1}`);
   }
@@ -1776,7 +1791,7 @@ function skipFormatArgumentValue(cur) {
  * variable-width, so mis-consuming it desyncs every following pin and turns a
  * loud failure into a silently truncated graph.
  */
-export function readFText(cur) {
+export function readFText(cur, opts = {}) {
   cur.skip(4); // Flags
   const historyType = cur.readInt8();
   if (historyType === -1) {
@@ -1785,10 +1800,15 @@ export function readFText(cur) {
     return hasInv ? cur.readFString() : '';
   }
   if (historyType === 0) {
-    // Base case: Namespace + Key + SourceString.
+    // Base case: Namespace + Key + SourceString, then the editor-only
+    // DevNotes FString when the package is new enough (see
+    // pinBlockLayoutForPackage). Editor .uasset files are never saved with
+    // editor-only data filtered, so the version alone decides.
     cur.readFString();
     cur.readFString();
-    return cur.readFString();
+    const source = cur.readFString();
+    if (opts.hasFTextDevNotes === true) cur.readFString();
+    return source;
   }
   if (historyType === 1) {
     // NamedFormat. FTextHistory_Generated::Serialize writes nothing, then a
@@ -1799,22 +1819,22 @@ export function readFText(cur) {
     // Unimplemented until now, and it was the single largest cause of
     // mid-array pin desync: every failing node in one 5.6 project (360 of 360)
     // aborted here, plus 60 in UE 5.8's engine plugins.
-    readFText(cur);
+    readFText(cur, opts);
     const argCount = cur.readInt32();
     if (argCount < 0 || argCount > 100_000) {
       throw new Error(`implausible FText NamedFormat argument count=${argCount} at offset ${cur.tell() - 4}`);
     }
     for (let i = 0; i < argCount; i++) {
       cur.readFString();          // argument name
-      skipFormatArgumentValue(cur);
+      skipFormatArgumentValue(cur, opts);
     }
     return '';
   }
   throw new Error(`unsupported FText HistoryType=${historyType} at offset ${cur.tell() - 1}`);
 }
 
-function skipFText(cur) {
-  readFText(cur);
+function skipFText(cur, opts) {
+  readFText(cur, opts);
 }
 
 /**
