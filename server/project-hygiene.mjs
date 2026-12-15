@@ -8,8 +8,25 @@ const SKIP_LITERALS = new Set([
   'binaries', 'deriveddatacache', 'programs', 'restricted', 'platforms',
   'editor', 'build', 'target', 'public', 'private', 'default', 'local',
   'staged', 'cooked', 'tools', 'batchfiles',
-  'fixture', 'fixtures', 'uemcpfixture', 'uemcp-fixture',
+  'fixture', 'fixtures', 'uemcpfixture',
+  // Container folders that group checkouts or projects by role. Attachment
+  // registers the project folder's parent because a wrapper folder can carry
+  // the private name; a container like these names no project.
+  'worktrees', 'worktree', 'tests', 'test', 'temp', 'tmp', 'projects',
+  'project', 'samples', 'sample', 'examples', 'example', 'sandbox', 'scratch',
+  'repos', 'documents', 'desktop',
 ]);
+
+// Compare names without case, spaces, hyphens or underscores, so the default
+// "Unreal Projects" folder and "Work-Trees" match their listed generic forms.
+function genericKey(name) {
+  return name.toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+function isGenericName(name) {
+  // Dot folders (.worktrees, .claude) belong to tools, never to a project.
+  return name.startsWith('.') || SKIP_LITERALS.has(genericKey(name));
+}
 
 const VERSION_PATTERN = /^\d+(\.\d+)*$/;
 
@@ -80,7 +97,7 @@ function registerNames(candidates, repoRoot, ledger, stderr) {
   const toAdd = [];
   for (const c of candidates) {
     if (!c) continue;
-    if (/^[a-z]:$/i.test(c) || VERSION_PATTERN.test(c) || SKIP_LITERALS.has(c.toLowerCase()) || publicNames.has(c.toLowerCase())) {
+    if (/^[a-z]:$/i.test(c) || VERSION_PATTERN.test(c) || isGenericName(c) || publicNames.has(c.toLowerCase())) {
       result.skipped.push(c);
       continue;
     }
