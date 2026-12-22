@@ -11,6 +11,16 @@ The native runner's default `UEMCP` filter and existing named profiles retain th
 
 This is discovery admission, not launch authority. Exact requests remain discoverable even when their phase, IDs or required flags are absent or invalid, so execution reports the authority error. On engines other than 5.6, the same exact names execute failure handlers reporting an unsupported engine. They do not compile the 5.6 package reader or report a successful skip. The reader retains its UE4=522 / UE5=1017 layout assertion and runtime engine-minor validation; support for another package layout requires a separate review.
 
+## Run it
+
+Stage and build the [owned host](fixture-host.md) for the engine first, then:
+
+```powershell
+node server/run-world-fixture.mjs --output-root $stage --report-dir $reports
+```
+
+On UE 5.6 it checks that authoring is refused without an authority file, authors a map, reads it back in a second editor process, and checks that a second author run is refused and leaves the map unchanged. On any other engine it requires both cases to fail with the unsupported-engine message. `world-fixture.json` in the report directory holds the result of each step.
+
 ## Supervisor prerequisites
 
 Run only through the reviewed supervisor and existing native coordination contract. A native-runner `--filter` selection alone does not supply these prerequisites:

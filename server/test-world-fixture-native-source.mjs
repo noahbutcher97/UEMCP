@@ -1,6 +1,7 @@
 // Portable source contracts and required-report controls. Never builds or starts Unreal.
 import { readFileSync } from 'node:fs';
 import { TestRunner } from './test-helpers.mjs';
+import { checkWorldStep, WORLD_CASES } from './run-world-fixture.mjs';
 import { parseAutomationReport, reportExitCode, reportProblems } from './native-test-report.mjs';
 
 const t = new TestRunner('World fixture native source (offline)');
@@ -84,4 +85,16 @@ for (const name of names) {
 }
 const complete = parseAutomationReport({ tests: names.map(fullTestPath => ({ fullTestPath, state: 'Success' })) });
 t.assert(reportExitCode(complete, { expectedNames: names }) === 0, 'World report contract accepts both exact completed names without suffixes');
+
+// The runner that starts the two editors must not accept a wrong, skipped or falsely passing step.
+t.assert(JSON.stringify(Object.values(WORLD_CASES)) === JSON.stringify(names), 'World runner starts the two registered cases');
+const step = (path, state, entries = []) => parseAutomationReport({ tests: [{ fullTestPath: path, state, entries }] });
+const failure = message => [{ event: { type: 'Error', message } }];
+t.assert(checkWorldStep(step(names[0], 'Success'), { name: names[0] }).length === 0, 'World runner accepts a passing step');
+t.assert(checkWorldStep(step(names[1], 'Success'), { name: names[0] }).length === 1, 'World runner refuses another case\'s success');
+t.assert(checkWorldStep(parseAutomationReport({ tests: [] }), { name: names[0] }).length === 1, 'World runner refuses an empty report');
+t.assert(checkWorldStep(step(names[0], 'Success', failure('x')), { name: names[0] }).length === 1, 'World runner refuses a success that logged an error');
+t.assert(checkWorldStep(step(names[0], 'Fail', failure('Unsupported World fixture engine')), { name: names[0], error: 'Unsupported World' }).length === 0, 'World runner accepts the expected refusal');
+t.assert(checkWorldStep(step(names[0], 'Fail', failure('other')), { name: names[0], error: 'Unsupported World' }).length === 1, 'World runner refuses a failure for another reason');
+t.assert(checkWorldStep(step(names[0], 'Success'), { name: names[0], error: 'Unsupported World' }).length === 1, 'World runner refuses a pass where a refusal is required');
 process.exitCode = t.summary() ? 1 : 0;
