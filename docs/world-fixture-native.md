@@ -37,3 +37,13 @@ Author requires its unique `/Game/__UEMCPWorld/<run>/L_PlacedActors` path and ou
 `node server/test-world-fixture-native-source.mjs` runs portable source contracts and required-report rejection controls without an engine, project, private assets or native execution. It does not execute C++ discovery, compile the plugin, or qualify author/reload behavior.
 
 The supported-engine build/package matrix and actual 5.6 author/separate-reload evidence must bind the final integrated source. Historical receipts remain valid only at their original bindings. Prior 134-export/64-marker evidence does not eliminate the 129 inherited-default transform residuals or establish original consumer equivalence, registry diversity/performance, rendered capture or full persistence. The task-only supervisor and its private execution evidence are not repository artifacts.
+
+## Win64 results (2026-12-22)
+
+Plugin 1.0.27, each engine on a freshly staged owned host. The broad run lists neither World case.
+
+| Engine | Build | World fixture | Broad `UEMCP` run |
+|---|---|---|---|
+| UE 5.6.1, CL 44394996 | No compiler warning | Authored and reloaded in separate editors. Refused without authority, and refused a second author run with the map unchanged | 73 passed, 3 labelled skips |
+| UE 5.3.2, CL 29314046 | No compiler warning | Both cases refused as an unsupported engine, no map written | 73 passed, 3 labelled skips |
+| UE 5.8.4, CL 58902052 | No compiler warning | Both cases refused as an unsupported engine, no map written | 75 passed, 3 labelled skips |
