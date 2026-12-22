@@ -213,7 +213,8 @@ function errorShape(err) {
  * @param {{ready: boolean, phase: string}} outcome
  * @returns {string}
  */
-export function readinessHint({ ready, phase }) {
+export function readinessHint({ ready, phase, next_step: nextStep }) {
+  if (ready && nextStep) return `Editor is ready. ${nextStep.reason}`;
   if (ready) return 'Editor is ready; live tools can be used.';
   switch (phase) {
     case 'no_editor_process':
@@ -227,4 +228,27 @@ export function readinessHint({ ready, phase }) {
     default:
       return 'Editor is initializing. Call wait_for_editor again to continue waiting.';
   }
+}
+
+/**
+ * What a ready editor still needs before live tools will run. wait_for_editor
+ * answers for the listener only; the identity gate on live tools is separate.
+ *
+ * @param {{identity: object|null, editorIdentityState: string, transportOwnershipState: string}} context
+ * @returns {{tool: string, arguments: object, reason: string}|null} null when nothing is left to do
+ */
+export function remainingLivePrerequisite({ identity, editorIdentityState, transportOwnershipState }) {
+  if (!identity) {
+    return {
+      tool: 'attach_project',
+      arguments: {},
+      reason: 'No project is attached yet: call attach_project before using live tools.',
+    };
+  }
+  if (editorIdentityState === 'verified' && transportOwnershipState === 'verified') return null;
+  return {
+    tool: 'connection_info',
+    arguments: { force_reconnect: true },
+    reason: 'Live tools still need the editor identity checked: call connection_info with force_reconnect: true first.',
+  };
 }

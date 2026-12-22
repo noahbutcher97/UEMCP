@@ -1191,6 +1191,70 @@ await runCase('wait_for_editor refuses a reachable listener with a foreign proje
   }
 });
 
+await runCase('connection_info names real ports, and a changed project port is adopted', async () => {
+  const root = makeTempRoot();
+  const projectRoot = makeTempRoot();
+  try {
+    const project = writeProject(join(projectRoot, 'PortProject'), 'PortProject');
+    const writePorts = (tcp, http) => {
+      mkdirSync(join(project.projectRoot, 'Config'), { recursive: true });
+      writeFileSync(join(project.projectRoot, 'Config/DefaultUEMCP.ini'), `[UEMCP]\nTcpPort=${tcp}\n`);
+      if (http) writeFileSync(join(project.projectRoot, 'Config/DefaultRemoteControl.ini'),
+        `[/Script/RemoteControlCommon.RemoteControlSettings]\nRemoteControlHttpServerPort=${http}\n`);
+    };
+    const dialled = [];
+    const { app, transport } = await createWireApp({
+      cwd: root,
+      processInspector: () => [
+        { pid: 5555, cmdLine: `UnrealEditor.exe "${project.uprojectPath}"`, commandLineAvailable: true, uprojectPath: project.uprojectPath },
+      ],
+      tcpCommandFn: async (port, type) => {
+        dialled.push(port);
+        return { status: 'success', result: type === 'get_editor_state'
+          ? { uproject_path: project.uprojectPath, project_name: 'PortProject', world_path: '/Game/M' } : {} };
+      },
+      httpCommandFn: async () => ({ status: 'success', result: {} }),
+    });
+    await initialize(transport, {});
+    await callTool(transport, 'attach_project', { uproject_path: project.uprojectPath });
+    const info = async (args = {}) => parseTextResult(await callTool(transport, 'connection_info', args));
+
+    const before = await info();
+    t.assert(before.layers['tcp-55558'].port === 55558 && before.layers['tcp-55558'].portSource === 'session',
+      'a project without port settings reports the session port');
+    t.assert(before.transportWarning === undefined, 'no warning while the settings agree');
+
+    writePorts(56010, 31010);
+    const stale = await info();
+    t.assert(stale.layers['tcp-55558'].port === 55558, 'the session still uses the port it attached with');
+    t.assert(stale.transportWarning?.code === 'PROJECT_TRANSPORT_CHANGED'
+      && stale.transportWarning.inUse.tcpPortCustom === 55558
+      && stale.transportWarning.configured.tcpPortCustom === 56010, 'the changed setting is reported with both pairs');
+
+    dialled.length = 0;
+    const fresh = await info({ force_reconnect: true });
+    t.assert(dialled.length > 0 && dialled.every(port => port === 56010), `the refresh dials only the new port (got ${dialled})`);
+    t.assert(fresh.layers['tcp-55558'].port === 56010 && fresh.layers['tcp-55558'].portSource === 'project'
+      && fresh.layers['http-30010'].port === 31010, 'the layers report the project ports');
+    t.assert(fresh.transportWarning === undefined && fresh.readiness.editorIdentity === 'verified', 'the refreshed session is verified without a warning');
+
+    const verified = parseTextResult(await callTool(transport, 'wait_for_editor', { timeout_ms: 1000 }));
+    t.assert(verified.ready === true && verified.next_step === null, 'a verified session needs no further step');
+
+    writePorts(56020);
+    dialled.length = 0;
+    const waited = parseTextResult(await callTool(transport, 'wait_for_editor', { timeout_ms: 1000 }));
+    t.assert(dialled.every(port => port === 56020), `the wait dials the current port (got ${dialled})`);
+    t.assert(waited.ready === true && waited.next_step?.tool === 'connection_info' && /connection_info/.test(waited.hint),
+      'a ready but unchecked editor names the identity check');
+
+    await app.server.close();
+  } finally {
+    cleanup(root);
+    cleanup(projectRoot);
+  }
+});
+
 await runCase('connection_info identity mismatch path picks the first candidate that has a path', async () => {
   const root = makeTempRoot();
   const projectRoot = makeTempRoot();

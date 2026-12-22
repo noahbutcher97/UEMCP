@@ -102,6 +102,11 @@ export const WAIT_FOR_EDITOR_OUTPUT_SHAPE = {
     message: z.string(),
   }).nullable(),
   hint: z.string(),
+  next_step: z.object({
+    tool: z.string(),
+    arguments: z.record(z.unknown()),
+    reason: z.string(),
+  }).nullable(),
   code: z.string().nullable().optional(),
   mismatch: z.object({
     attached_uproject: z.string(),
@@ -142,6 +147,13 @@ export const MANAGEMENT_OUTPUT_SHAPE = {
     ports: z.object({ tcpPortCustom: z.number().int(), rcPort: z.number().int() }),
     source: z.enum(['project', 'session', 'invalid']),
     configured: z.object({ tcp: z.number().nullable(), http: z.number().nullable() }).optional(),
+    error: z.string().optional(),
+  }).optional(),
+  transportWarning: z.object({
+    code: z.string(),
+    message: z.string(),
+    inUse: z.object({ tcpPortCustom: z.number().int(), rcPort: z.number().int() }),
+    configured: z.object({ tcpPortCustom: z.number().int(), rcPort: z.number().int() }).nullable(),
     error: z.string().optional(),
   }).optional(),
   editor: z.any().optional(),

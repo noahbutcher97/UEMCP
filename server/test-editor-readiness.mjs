@@ -2,7 +2,7 @@
 //
 // Design: docs/superpowers/specs/2026-08-25-editor-readiness-wait-design.md
 
-import { classifyProcessPhase, clampWaitTimeout, createEditorProbe, readinessHint, waitForEditorReady } from './editor-readiness.mjs';
+import { classifyProcessPhase, clampWaitTimeout, createEditorProbe, readinessHint, remainingLivePrerequisite, waitForEditorReady } from './editor-readiness.mjs';
 import { TestRunner } from './test-helpers.mjs';
 import { ConnectionManager } from './connection-manager.mjs';
 
@@ -184,6 +184,19 @@ const t = new TestRunner('editor readiness');
 
   const done = readinessHint({ ready: true, phase: 'ready' });
   t.assert(/ready/i.test(done) && !/again/i.test(done), `ready does not ask for another call (got: ${done})`);
+}
+
+// A ready listener is not a verified editor: live tools stay gated on identity.
+{
+  const verified = { identity: {}, editorIdentityState: 'verified', transportOwnershipState: 'verified' };
+  t.assert(remainingLivePrerequisite(verified) === null, 'a verified session has nothing left to do');
+  for (const gap of [{ editorIdentityState: 'not_checked' }, { transportOwnershipState: 'not_checked' }]) {
+    const step = remainingLivePrerequisite({ ...verified, ...gap });
+    t.assert(step?.tool === 'connection_info' && step.arguments.force_reconnect === true, `${Object.keys(gap)[0]} asks for the identity check`);
+    const hint = readinessHint({ ready: true, phase: 'ready', next_step: step });
+    t.assert(/connection_info/.test(hint) && !/can be used/.test(hint), `the hint names the check instead of claiming readiness (got: ${hint})`);
+  }
+  t.assert(remainingLivePrerequisite({ ...verified, identity: null })?.tool === 'attach_project', 'no project asks for attachment');
 }
 
 // A missing transport is a wiring bug, not a slow editor. Without this it

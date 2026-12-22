@@ -789,6 +789,58 @@ export class ConnectionManager {
   }
 
   /**
+   * Compare the ports in use with the attached project's current config files.
+   * The ports are read once, at attachment, so a later config edit leaves the
+   * session on the old pair, which may by then belong to another editor.
+   *
+   * @returns {{inUse: object, configured: object|null, error?: string}|null} null when they agree
+   */
+  detectTransportDrift() {
+    const projectRoot = this._attachedProjectIdentity?.projectRoot;
+    if (!projectRoot) return null;
+    const inUse = { ...this.projectTransport.ports };
+    try {
+      const current = readProjectTransport(projectRoot, this._sessionTransportPorts);
+      if (JSON.stringify(current) === JSON.stringify(this.projectTransport)) return null;
+      return { inUse, configured: { ...current.ports } };
+    } catch (error) {
+      if (this.projectTransport.error === error.message) return null;
+      return { inUse, configured: null, error: error.message };
+    }
+  }
+
+  /**
+   * Adopt the attached project's current ports when they changed since
+   * attachment. Clears probe results and cached reads from the old ports.
+   *
+   * @returns {boolean} whether the transport configuration changed
+   */
+  reloadProjectTransport() {
+    if (!this.detectTransportDrift()) return false;
+    this.setAttachedProject(this._attachedProjectIdentity);
+    this.resetProjectScopedState({ reason: 'project_transport_changed' });
+    return true;
+  }
+
+  /**
+   * Layer keys are fixed names, not addresses: `tcp-55558` stays `tcp-55558`
+   * when the project uses another port. Report where a layer really connects.
+   *
+   * @param {string} layerKey
+   * @returns {{port: number, portSource: 'project'|'session'}|{}}
+   */
+  _layerEndpoint(layerKey) {
+    const configured = this.projectTransport.configured ?? {};
+    if (layerKey === 'tcp-55558') {
+      return { port: this.config.tcpPortCustom || 55558, portSource: configured.tcp != null ? 'project' : 'session' };
+    }
+    if (layerKey === 'http-30010') {
+      return { port: this.config.rcPort || 30010, portSource: configured.http != null ? 'project' : 'session' };
+    }
+    return {};
+  }
+
+  /**
    * @returns {string}
    */
   getAttachedProjectRoot() {
@@ -880,6 +932,7 @@ export class ConnectionManager {
       const info = this.layers[key];
       if (!info) continue;
       out[key] = {
+        ...this._layerEndpoint(key),
         status: info.status,
         error: info.error || null,
         lastCheck: info.lastCheck ? new Date(info.lastCheck).toISOString() : null,

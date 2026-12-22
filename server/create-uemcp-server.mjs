@@ -34,7 +34,7 @@ import {
   dispatcherFor,
 } from './tool-dispatch.mjs';
 import { listEditorProcesses } from './editor-processes.mjs';
-import { clampWaitTimeout, createEditorProbe, readinessHint, waitForEditorReady } from './editor-readiness.mjs';
+import { clampWaitTimeout, createEditorProbe, readinessHint, remainingLivePrerequisite, waitForEditorReady } from './editor-readiness.mjs';
 import { registerProjectCodenames } from './project-hygiene.mjs';
 import {
   ATTACH_PROJECT_INPUT_SHAPE,
@@ -550,9 +550,31 @@ export async function createUemcpServer(options = {}) {
     }
   }
 
+  // The project's ports can change after attachment. Pick them up before a
+  // probe, so it doesn't answer for whichever editor holds the old pair.
+  function reloadProjectTransport() {
+    if (!connectionManager.reloadProjectTransport()) return false;
+    projectContext.invalidateTransportReadiness();
+    return true;
+  }
+
+  function transportWarning() {
+    const drift = connectionManager.detectTransportDrift();
+    if (!drift) return {};
+    return {
+      transportWarning: {
+        code: 'PROJECT_TRANSPORT_CHANGED',
+        message: "The attached project's port settings changed after this session read them. "
+          + 'Call connection_info with force_reconnect: true to use the current settings.',
+        ...drift,
+      },
+    };
+  }
+
   async function refreshEditorReadinessForConnectionInfo(forceReconnect) {
     if (!forceReconnect) return currentEditorDiagnostic();
 
+    reloadProjectTransport();
     await connectionManager.probeActiveLayers();
 
     if (projectContext.identity) {
@@ -588,6 +610,7 @@ export async function createUemcpServer(options = {}) {
     },
     async ({ timeout_ms }) => {
       const timeoutMs = clampWaitTimeout(timeout_ms);
+      reloadProjectTransport();
       const attachedUproject = projectContext.snapshot()?.identity?.uprojectPath || null;
       // Snapshot once: waitForEditorReady only classifies the process phase
       // at the start of the wait, not per retry. inspectEditorProcesses()
@@ -610,11 +633,13 @@ export async function createUemcpServer(options = {}) {
         timeoutMs,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       });
+      const nextStep = outcome.ready ? remainingLivePrerequisite(projectContext) : null;
       return managementResult({
         ok: true,
         effective_timeout_ms: timeoutMs,
         ...outcome,
-        hint: readinessHint(outcome),
+        hint: readinessHint({ ...outcome, next_step: nextStep }),
+        next_step: nextStep,
       });
     }
   );
@@ -642,6 +667,7 @@ export async function createUemcpServer(options = {}) {
         projectContext: projectSnapshot,
         targetAttachment: projectSnapshot.identity?.targetAttachment || null,
         transportConfiguration: connectionManager.projectTransport,
+        ...transportWarning(),
         identityMismatch,
         ...(identityMismatch ? {
           identityMismatchPaths: {
