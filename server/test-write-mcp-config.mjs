@@ -4,11 +4,13 @@
 // repo template, so a wholesale write drops every unrelated MCP server the user
 // configured. These assertions pin that behaviour down.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
+  approvalNotice,
+  projectServerApproval,
   mergeMcpConfig,
   readPriorConfig,
   renderTemplate,
@@ -93,6 +95,28 @@ const TEMPLATE = JSON.stringify({
     t.assert(readPriorConfig(good)?.mcpServers?.other !== undefined, 'valid file parses');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── approval: setup reports it, and never grants it ───────────────
+{
+  const root = mkdtempSync(join(tmpdir(), 'uemcp-mcpcfg-'));
+  try {
+    const home = join(root, 'home');
+    const local = join(root, '.claude', 'settings.local.json');
+    const write = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(value)); };
+    t.assert(projectServerApproval(root, home) === 'pending', 'no settings means approval is pending');
+    const notice = approvalNotice('pending', root);
+    t.assert(notice.includes('"enabledMcpjsonServers": ["uemcp"]') && notice.includes(local), 'the notice names the setting and its file');
+    t.assert(!existsSync(local), 'checking does not write an approval');
+    write(local, { enabledMcpjsonServers: ['other'] });
+    t.assert(projectServerApproval(root, home) === 'pending', 'approval for another server does not count');
+    write(local, { enabledMcpjsonServers: ['uemcp'] });
+    t.assert(projectServerApproval(root, home) === 'approved' && approvalNotice('approved', root) === null, 'a saved approval needs no notice');
+    write(join(home, '.claude', 'settings.json'), { disabledMcpjsonServers: ['uemcp'] });
+    t.assert(projectServerApproval(root, home) === 'disabled', 'a disabled server wins over an approval');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }
 

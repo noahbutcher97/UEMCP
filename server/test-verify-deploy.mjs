@@ -458,7 +458,7 @@ eq(
 eq(report.targets[1].contentIdentical, null, 'an unknown content verdict serialises as null');
 eq(
   buildJsonReport([], {}),
-  { version: 1, profile: null, targets: [], warnings: [], exitCode: 0 },
+  { version: 1, profile: null, targets: [], missingProjects: [], warnings: [], exitCode: 0 },
   'an empty report has a null profile, no warnings and exit 0',
 );
 assertOk(

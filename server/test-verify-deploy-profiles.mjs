@@ -99,4 +99,27 @@ function runVerifyDeploy(args) {
   }
 }
 
+{
+  const root = makeTempRoot();
+  try {
+    const project = writeProject(join(root, 'ProjectA'), 'ProjectA');
+    const targetsJson = join(root, 'targets.json');
+    const writeTargets = (targets) => writeFileSync(targetsJson, JSON.stringify({ version: 1, targets }), 'utf8');
+    writeTargets({ here: { uproject: project }, gone: { uproject: join(root, 'Gone', 'Gone.uproject') } });
+
+    const doc = JSON.parse(runVerifyDeploy(['--targets', targetsJson, '--json']).stdout);
+    t.assert(doc.targets?.length === 1 && doc.targets[0].alias === 'here', 'the project on disk is still checked');
+    t.assert(doc.missingProjects?.[0]?.alias === 'gone' && doc.missingProjects[0].verdict === 'PROJECT-MISSING', 'the missing project gets its own verdict');
+    const text = runVerifyDeploy(['--targets', targetsJson, '--quiet']);
+    t.assert(/PROJECT-MISSING: gone/.test(text.stdout) && /--profile/.test(text.stdout), 'text output names the missing project and how to narrow the run');
+
+    writeTargets({ gone: { uproject: join(root, 'Gone', 'Gone.uproject') } });
+    t.assert(runVerifyDeploy(['--targets', targetsJson]).status === 2, 'nothing left to check is still a config error');
+    writeTargets({ here: { uproject: project }, bad: { uproject: root } });
+    t.assert(runVerifyDeploy(['--targets', targetsJson]).status === 2, 'a malformed entry is still a config error');
+  } finally {
+    cleanup(root);
+  }
+}
+
 process.exit(t.summary());

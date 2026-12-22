@@ -213,6 +213,7 @@ function tcpCommand(port, type, params, timeoutMs, metrics = null) {
       settle(new TcpTransportError('RESPONSE_TIMEOUT', port, decoderDetails(decoder.snapshot(), {
         timeoutMs,
         timeoutKind: 'inactivity',
+        connected: tConnected !== 0n,
       })));
     };
 
@@ -228,6 +229,7 @@ function tcpCommand(port, type, params, timeoutMs, metrics = null) {
       settle(new TcpTransportError('RESPONSE_TIMEOUT', port, decoderDetails(decoder.snapshot(), {
         timeoutMs,
         timeoutKind: 'absolute',
+        connected: tConnected !== 0n,
       })));
     };
 
@@ -344,7 +346,7 @@ function httpCommand(port, method, path, body, timeoutMs, agent) {
     });
 
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`HTTP:${port} — timeout after ${timeoutMs}ms`));
+      req.destroy(new Error(`${method} ${path} timeout after ${timeoutMs}ms${req.socket && !req.socket.connecting ? ' (connected, no complete reply)' : ' (not connected)'}`));
     });
     req.on('error', (err) => reject(new Error(`HTTP:${port} — ${err.message}`)));
     if (payload) req.write(payload);

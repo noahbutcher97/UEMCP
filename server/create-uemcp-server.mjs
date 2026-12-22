@@ -34,6 +34,7 @@ import {
   dispatcherFor,
 } from './tool-dispatch.mjs';
 import { listEditorProcesses } from './editor-processes.mjs';
+import { captureServerBuild } from './server-build.mjs';
 import { clampWaitTimeout, createEditorProbe, readinessHint, remainingLivePrerequisite, waitForEditorReady } from './editor-readiness.mjs';
 import { registerProjectCodenames } from './project-hygiene.mjs';
 import {
@@ -403,6 +404,7 @@ export async function createUemcpServer(options = {}) {
     tcpCommandFn: options.tcpCommandFn,
     httpCommandFn: options.httpCommandFn,
   });
+  const describeServerBuild = captureServerBuild(REPO_ROOT);
   const toolIndex = new ToolIndex();
   const toolsetManager = new ToolsetManager(connectionManager, toolIndex, {
     sendToolListChanged: () => server.server.sendToolListChanged(),
@@ -666,6 +668,7 @@ export async function createUemcpServer(options = {}) {
         projectRoot: connectionManager.resolvedProjectRoot || '(not set)',
         projectContext: projectSnapshot,
         targetAttachment: projectSnapshot.identity?.targetAttachment || null,
+        server: describeServerBuild(),
         transportConfiguration: connectionManager.projectTransport,
         ...transportWarning(),
         identityMismatch,

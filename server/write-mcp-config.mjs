@@ -13,6 +13,8 @@
 // Env: SETUP_ENV_MODE=1 plus PROJECT_ROOT_FWD / PROJECT_NAME for env-mode attach.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { isCliEntry } from './cli-entry.mjs';
 
 export const REPO_PATH_PLACEHOLDER = '<UEMCP_REPO_PATH>';
@@ -70,6 +72,40 @@ export function renderTemplate(templateText, repoPathFwd, opts = {}) {
   return parsed;
 }
 
+/**
+ * Whether Claude Code settings already approve the project's uemcp server.
+ * Read-only: approval is the user's to give, so setup reports it and never
+ * writes it.
+ *
+ * @param {string} workspaceRoot folder that holds .mcp.json
+ * @param {string} [home]
+ * @returns {'approved'|'disabled'|'pending'}
+ */
+export function projectServerApproval(workspaceRoot, home = homedir()) {
+  const settings = [
+    join(workspaceRoot, '.claude', 'settings.local.json'),
+    join(workspaceRoot, '.claude', 'settings.json'),
+    join(home, '.claude', 'settings.json'),
+  ].map(readPriorConfig).filter((file) => file && typeof file === 'object');
+  const names = (file, key) => Array.isArray(file[key]) && file[key].includes('uemcp');
+  if (settings.some((file) => names(file, 'disabledMcpjsonServers'))) return 'disabled';
+  const approved = settings.some((file) => file.enableAllProjectMcpServers === true || names(file, 'enabledMcpjsonServers'));
+  return approved ? 'approved' : 'pending';
+}
+
+/** What the user has to do about approval, or null when nothing is left. */
+export function approvalNotice(state, workspaceRoot) {
+  if (state === 'approved') return null;
+  const file = join(workspaceRoot, '.claude', 'settings.local.json');
+  if (state === 'disabled') {
+    return `[WARN] Claude Code settings disable the uemcp server. Remove "uemcp" from "disabledMcpjsonServers" in the .claude settings files to use it.`;
+  }
+  return '[INFO] Claude Code has no saved approval for the uemcp server in its settings files.\n'
+    + '       An interactive session asks once. Unattended and Remote Control sessions cannot ask, and start without uemcp.\n'
+    + `       To approve it for them, add this line to ${file}:\n`
+    + '         "enabledMcpjsonServers": ["uemcp"]';
+}
+
 function main() {
   const [templatePath, targetPath, repoPathFwd] = process.argv.slice(2);
   if (!templatePath || !targetPath || !repoPathFwd) {
@@ -85,6 +121,9 @@ function main() {
   writeFileSync(targetPath, JSON.stringify(merged, null, 2) + '\n');
   const kept = Object.keys(merged.mcpServers || {}).filter((k) => k !== 'uemcp');
   if (kept.length > 0) console.log(`Preserved existing MCP servers: ${kept.join(', ')}`);
+  const workspaceRoot = dirname(targetPath);
+  const notice = approvalNotice(projectServerApproval(workspaceRoot), workspaceRoot);
+  if (notice) console.log(notice);
 }
 
 // Entry-point detection by resolved path, not suffix: the test file's name

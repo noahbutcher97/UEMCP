@@ -149,6 +149,15 @@ export const MANAGEMENT_OUTPUT_SHAPE = {
     configured: z.object({ tcp: z.number().nullable(), http: z.number().nullable() }).optional(),
     error: z.string().optional(),
   }).optional(),
+  server: z.object({
+    version: z.string().nullable(),
+    commit: z.string().nullable(),
+    build: z.string().nullable(),
+    startedAt: z.string(),
+    restartRequired: z.boolean(),
+    buildOnDisk: z.string().optional(),
+    message: z.string().optional(),
+  }).optional(),
   transportWarning: z.object({
     code: z.string(),
     message: z.string(),

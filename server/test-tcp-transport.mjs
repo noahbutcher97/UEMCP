@@ -1794,6 +1794,7 @@ for (const eofCase of eofCases) {
     declaredBodyLength: 20,
     timeoutMs: 10000,
     timeoutKind: 'absolute',
+    connected: true,
     parserCategory: 'invalid_json',
     nativeCode: 'ECONNRESET',
     payload: 'UEMCP_SECRET_PAYLOAD_SENTINEL',
@@ -1815,6 +1816,7 @@ for (const eofCase of eofCases) {
     declaredBodyLength: 20,
     timeoutMs: 10000,
     timeoutKind: 'absolute',
+    connected: true,
     parserCategory: 'invalid_json',
     nativeCode: 'ECONNRESET',
   }), 'typed transport error copies only explicitly allowed safe details');
@@ -1833,6 +1835,7 @@ for (const eofCase of eofCases) {
     'maxBodyBytes',
     'timeoutMs',
     'timeoutKind',
+    'connected',
     'parserCategory',
     'nativeCode',
   ];
@@ -2278,6 +2281,8 @@ const lifecycleFailures = [];
     && timeoutError.details?.timeoutMs === timeoutMs
     && timeoutError.details?.timeoutKind === 'absolute',
   'one-byte trickle maps to absolute RESPONSE_TIMEOUT');
+  runner.assert(/reply started but did not finish/.test(timeoutError?.message),
+    'a partial reply is named as partial', timeoutError?.message);
   runner.assert(elapsedMs >= timeoutMs - 25 && elapsedMs < 300,
     'trickle cannot extend the absolute caller deadline', `elapsed ${elapsedMs}ms`);
 }
@@ -2311,6 +2316,9 @@ const lifecycleFailures = [];
   runner.assert(timeoutError?.code === 'RESPONSE_TIMEOUT'
     && timeoutError.details?.timeoutKind === 'inactivity',
   'socket inactivity event maps to RESPONSE_TIMEOUT/inactivity');
+  runner.assert(timeoutError?.details?.connected === true
+    && /accepted the connection but did not reply/.test(timeoutError.message),
+  'a silent listener reads as a busy editor, not a missing one', timeoutError?.message);
   runner.assert(clientSocket?.destroyed === true
     && commandMetrics(manager, type).length === 1,
   'inactivity timeout settles once, destroys its socket, and records one metric');
@@ -2644,6 +2652,8 @@ const lifecycleFailures = [];
     'maxBodyBytes',
     'timeoutMs',
     'timeoutKind',
+    'connected',
+    'connected',
     'parserCategory',
     'nativeCode',
   ]);
@@ -3853,7 +3863,7 @@ runner.assert(liveTcpSmokeLoadError === null && liveTcpSmokeModule !== null,
   'live fault smoke is safe to import for pure helper tests', liveTcpSmokeLoadError?.message);
 runner.assert(liveTcpSmokeSource.includes("from './live-smoke-harness.mjs'")
   && liveTcpSmokeSource.includes('prepareLiveSmoke({')
-  && /if\s*\(isMain\(\)\)/.test(liveTcpSmokeSource),
+  && /if\s*\(isCliEntry\(import\.meta\.url\)\)/.test(liveTcpSmokeSource),
 'live fault smoke uses prepareLiveSmoke only from an explicit main path');
 runner.assert(liveTcpSmokeSource.includes("from 'node:net'")
   && liveTcpSmokeSource.includes('TcpResponseDecoder')

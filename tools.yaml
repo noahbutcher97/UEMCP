@@ -17,7 +17,7 @@ management:
   description: Always-loaded discovery and management tools
   tools:
     connection_info:
-      description: Show project attachment, targetAttachment metadata for alias/profile attaches, deploy freshness, editor/transport readiness, active layers, and enabled toolsets. Reports identityMismatch with both paths when the editor belongs to a different project; false also covers "not checked yet", so read readiness.editorIdentity to tell them apart. Layer names are fixed labels; each layer's port and portSource (project or session) say where it really connects. transportWarning appears when the project's port settings changed after attachment; force_reconnect=true adopts them.
+      description: Show project attachment, targetAttachment metadata for alias/profile attaches, deploy freshness, editor/transport readiness, active layers, and enabled toolsets. Reports identityMismatch with both paths when the editor belongs to a different project; false also covers "not checked yet", so read readiness.editorIdentity to tell them apart. Layer names are fixed labels; each layer's port and portSource (project or session) say where it really connects. transportWarning appears when the project's port settings changed after attachment; force_reconnect=true adopts them. server identifies the running build (version, commit, build digest); restartRequired means the files on disk changed after this process started.
       params:
         force_reconnect: { type: boolean, required: false, default: false }
 
