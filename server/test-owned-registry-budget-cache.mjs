@@ -44,12 +44,15 @@ const diskPaths = (group, root = project) => copies[group].map(name => join(root
 const gamePaths = group => copies[group].map(name => `/Game/${group}/${name}`);
 const query = (group = 'Above', params = {}, root = project) => executeOfflineTool('query_asset_registry',
   { path_prefix: `/Game/${group}`, max_scan: 10, limit: 100, ...params }, root);
-function assertRegistry(result, { group = 'Above', scanned = 6, matched = 6, returned = 6, truncated = false, offset = 0 } = {}) {
+function assertRegistry(result, { group = 'Above', scanned = 6, matched = 6, returned = 6, truncated = false, capped = false, offset = 0 } = {}) {
   assert.equal(result.scanRoot, `Content/${group}`);
   assert.equal(result.total_scanned, scanned);
   assert.equal(result.total_matched, matched);
   assert.equal(result.matches, returned);
   assert.equal(result.offset, offset);
+  assert.equal(result.scan_capped, capped, 'scan_capped reports only files the scan never reached');
+  assert.equal(result.has_more, offset + returned < matched, 'has_more reports only matches this page left out');
+  assert.equal(result.next_offset, result.has_more ? offset + returned : undefined);
   assert.equal(result.truncated, truncated);
   assert.equal(result.errors, undefined);
   assert.equal(result.results.length, returned);
@@ -99,11 +102,11 @@ try {
       for (const path of paths) assert.equal(sha256(readFileSync(path)), manifest.files[asset].sha256);
     }
   });
-  for (const [group, scanned, truncated] of [['Below', 4, false], ['Exact', 5, true], ['Above', 5, true]]) {
+  for (const [group, scanned, truncated] of [['Below', 4, false], ['Exact', 5, false], ['Above', 5, true]]) {
     await check(`${group.toLowerCase()} five-file cap scans ${scanned} and truncated is ${truncated}`, async () => {
       assert.equal(assetCache.entries.size, 0);
       const result = await query(group, { max_scan: 5 });
-      assertRegistry(result, { group, scanned, matched: scanned, returned: scanned, truncated });
+      assertRegistry(result, { group, scanned, matched: scanned, returned: scanned, truncated, capped: truncated });
       // Over-cap membership is a unique five-of-six set, not an undocumented
       // filesystem ordering promise. The uncapped cases bind all exact paths.
       const parsedPaths = result.results.map(row => join(project, 'Content', row.path.slice('/Game/'.length)));
@@ -121,7 +124,7 @@ try {
   });
   await check('scan cap and result limit remain separate budgets', async () => {
     const result = await query('Above', { max_scan: 3, limit: 2 });
-    assertRegistry(result, { scanned: 3, matched: 3, returned: 2, truncated: true });
+    assertRegistry(result, { scanned: 3, matched: 3, returned: 2, truncated: true, capped: true });
     const keys = [...assetCache.entries.keys()];
     assert.equal(keys.length, 3);
     assert.ok(keys.every(key => diskPaths('Above').includes(key)));
@@ -136,18 +139,34 @@ try {
     assertCache(diskPaths('Above'));
   });
   await check('no-match scan reaching the cap still reports truncation', async () => {
-    assertRegistry(await query('Exact', { max_scan: 5, class_name: 'MissingOwnedRegistryClass' }),
-      { group: 'Exact', scanned: 5, matched: 0, returned: 0, truncated: true });
-    assertCache(diskPaths('Exact'));
+    assertRegistry(await query('Above', { max_scan: 5, class_name: 'MissingOwnedRegistryClass' }),
+      { scanned: 5, matched: 0, returned: 0, truncated: true, capped: true });
+    assert.equal(assetCache.entries.size, 5);
   });
   await check('exhausted result offset does not manufacture scan-cap truncation', async () => {
     assertRegistry(await query('Above', { offset: 6, limit: 2 }), { offset: 6, returned: 0 });
     assertCache(diskPaths('Above'));
   });
   await check('exhausted offset cannot clear a reached scan cap', async () => {
-    assertRegistry(await query('Exact', { max_scan: 5, offset: 5, limit: 2 }),
-      { group: 'Exact', scanned: 5, matched: 5, returned: 0, offset: 5, truncated: true });
-    assertCache(diskPaths('Exact'));
+    assertRegistry(await query('Above', { max_scan: 5, offset: 5, limit: 2 }),
+      { scanned: 5, matched: 5, returned: 0, offset: 5, truncated: true, capped: true });
+    assert.equal(assetCache.entries.size, 5);
+  });
+  await check('response size limit ends a page early and next_offset covers every match once', async () => {
+    const seen = [];
+    let offset = 0;
+    do {
+      const page = await query('Above', { max_bytes: 700, offset });
+      assert.ok(page.matches >= 1 && page.matches < 6, 'a page holds some rows, not all');
+      seen.push(...page.results.map(row => row.path));
+      offset = page.next_offset;
+    } while (offset !== undefined);
+    assert.deepEqual(seen.sort(), gamePaths('Above').sort());
+  });
+  await check('compact rows hold only the path and class', async () => {
+    const page = await query('Above', { compact: true });
+    assert.deepEqual(Object.keys(page.results[0]), ['path', 'objectClassName']);
+    await assert.rejects(query('Above', { compact: true, verbose: true }), /only one of compact or verbose/);
   });
   await check('cold and warm registry queries preserve exact keys and reuse each payload', async () => {
     assert.equal(assetCache.entries.size, 0);
@@ -193,11 +212,11 @@ try {
     }
   });
   await check('response controls reject incorrect cap metadata and copied identity assumptions', async () => {
-    const baseline = await query('Exact', { max_scan: 5 });
-    const expected = { group: 'Exact', scanned: 5, matched: 5, returned: 5, truncated: true };
+    const baseline = await query('Above', { max_scan: 5 });
+    const expected = { scanned: 5, matched: 5, returned: 5, truncated: true, capped: true };
     assertRegistry(baseline, expected);
     for (const mutate of [r => { r.total_scanned = 4; }, r => { r.total_scanned = 6; },
-      r => { r.total_matched = 6; }, r => { r.truncated = false; }, r => { r.matches = 4; },
+      r => { r.total_matched = 6; }, r => { r.truncated = false; }, r => { r.scan_capped = false; }, r => { r.has_more = true; }, r => { r.matches = 4; },
       r => { r.results.pop(); }, r => { r.results[1] = structuredClone(r.results[0]); },
       r => { r.results[0].path = '/Game/Unowned.uasset'; },
       r => { r.results[0].packageName = r.results[0].path.replace('.uasset', ''); }]) {

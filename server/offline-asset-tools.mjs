@@ -18,6 +18,38 @@ import {
   parseAssetForPropertyRead,
 } from './offline-core.mjs';
 
+/** Short class name of a `/Script/Module.Class` or `/Game/Path.Class_C` path. */
+function shortClassName(classPath) {
+  return classPath ? classPath.split('.').pop() : null;
+}
+
+/** Package that defines an export's class: a /Script module or an asset package. */
+function classPackageOf(entry, ctx) {
+  if (entry.classIndex > 0) return ctx.summary.packageName || null;
+  if (entry.classIndex === 0) return null;
+  const path = ctx.resolve(entry.classIndex)?.packagePath ?? '';
+  return path.startsWith('/') ? path.split('.')[0] : null;
+}
+
+// EObjectFlags (UObject/ObjectMacros.h). An unnamed bit is reported in hex.
+const OBJECT_FLAG_NAMES = [
+  'RF_Public', 'RF_Standalone', 'RF_MarkAsNative', 'RF_Transactional', 'RF_ClassDefaultObject', 'RF_ArchetypeObject',
+  'RF_Transient', 'RF_MarkAsRootSet', 'RF_TagGarbageTemp', 'RF_NeedInitialization', 'RF_NeedLoad', null,
+  'RF_NeedPostLoad', 'RF_NeedPostLoadSubobjects', 'RF_NewerVersionExists', 'RF_BeginDestroyed', 'RF_FinishDestroyed',
+  'RF_BeingRegenerated', 'RF_DefaultSubObject', 'RF_WasLoaded', 'RF_TextExportTransient', 'RF_LoadCompleted',
+  'RF_InheritableComponentTemplate', 'RF_DuplicateTransient', 'RF_StrongRefOnFrame', 'RF_NonPIEDuplicateTransient',
+  null, 'RF_WillBeLoaded', 'RF_HasExternalPackage',
+];
+
+export function decodeObjectFlags(flags) {
+  const out = [];
+  for (let bit = 0; bit < 32; bit++) {
+    const mask = (1 << bit) >>> 0;
+    if (((flags & mask) >>> 0) !== 0) out.push(OBJECT_FLAG_NAMES[bit] ?? `0x${mask.toString(16)}`);
+  }
+  return out;
+}
+
 const BOUNDED_SUBOBJECT_REASONS = PROPERTY_READ_REASON_GROUPS.boundedSubobject;
 
 // ── Tool implementations ────────────────────────────────────
@@ -63,6 +95,7 @@ export async function getAssetInfo(projectRoot, assetPath, params = {}) {
     packageName: summary.packageName || null,
     objectPath: primary ? primary.objectPath : null,
     objectClassName: primary ? primary.objectClassName : null,
+    objectClassShortName: shortClassName(primary?.objectClassName),
     tags,
     assetRegistryObjects: assetRegistry.objects.length,
     exportCount: summary.exportCount,
@@ -121,12 +154,17 @@ async function walkAssetFiles(dir, out, maxFiles) {
  * Caps:
  *   - limit (default 200): max matches returned.
  *   - max_scan (default 5000): hard ceiling on files parsed; guards against
- *     runaway walks in huge Content trees. When hit, `truncated: true` is
- *     set in the response.
+ *     runaway walks in huge Content trees.
+ *   - max_bytes (default 65536): size of the returned rows. The page ends early
+ *     when the next row would pass it.
  *   - offset (default 0): pagination offset; skip first N matches.
  *
  * Response includes:
- *   - truncated: whether result set was capped by limit
+ *   - scan_capped: more files exist than max_scan allowed, so matches may be
+ *     missing altogether. Raise max_scan or narrow path_prefix.
+ *   - has_more: more matches were found than this page returned. Continue at
+ *     next_offset.
+ *   - truncated: either of the two
  *   - total_scanned: files walked
  *   - total_matched: files that passed all filters (may be > limit)
  *   - offset: current offset (echoed back for pagination tracking)
@@ -134,12 +172,17 @@ async function walkAssetFiles(dir, out, maxFiles) {
  * @param {string} projectRoot
  * @param {object} params
  */
-export async function queryAssetRegistry(projectRoot, params = {}) {
+const DEFAULT_REGISTRY_RESPONSE_BYTES = 65_536;
+
+export async function queryAssetRegistry(projectRoot, params = {}, { matchesClass = null } = {}) {
   const className = params.class_name ?? null;
   const pathPrefix = params.path_prefix ?? null;
   const tagKey = params.tag_key ?? null;
   const tagValue = params.tag_value ?? null;
   const verbose = params.verbose ?? false;
+  const compact = params.compact ?? false;
+  if (compact && verbose) throw new Error('Provide only one of compact or verbose');
+  const maxBytes = Math.max(1, params.max_bytes ?? DEFAULT_REGISTRY_RESPONSE_BYTES);
   const limit = Math.max(1, Math.min(params.limit ?? 200, 2000));
   const maxScan = Math.max(1, Math.min(params.max_scan ?? 5000, 20000));
   const offset = Math.max(0, params.offset ?? 0);
@@ -163,8 +206,10 @@ export async function queryAssetRegistry(projectRoot, params = {}) {
   }
 
   const files = [];
-  await walkAssetFiles(scanRoot, files, maxScan);
-  const hitMaxScan = files.length >= maxScan;
+  // One file past the cap tells a full scan of exactly max_scan files from a cut one.
+  await walkAssetFiles(scanRoot, files, maxScan + 1);
+  const scanCapped = files.length > maxScan;
+  if (scanCapped) files.length = maxScan;
 
   const allMatches = [];
   const errors = [];
@@ -193,6 +238,7 @@ export async function queryAssetRegistry(projectRoot, params = {}) {
 
     // Class filter: exact match for full paths, suffix match for short names.
     // "DataTable" matches "/Script/Engine.DataTable" (suffix after final dot).
+    if (matchesClass && !matchesClass(klass)) continue;
     if (className) {
       let matches = false;
       if (className.startsWith('/')) {
@@ -211,6 +257,11 @@ export async function queryAssetRegistry(projectRoot, params = {}) {
     if (tagKey) {
       if (!Object.prototype.hasOwnProperty.call(tags, tagKey)) continue;
       if (tagValue !== null && tags[tagKey] !== tagValue) continue;
+    }
+
+    if (compact) {
+      allMatches.push({ path: gamePath + ext, objectClassName: klass });
+      continue;
     }
 
     // Build match object with tag filtering
@@ -249,14 +300,25 @@ export async function queryAssetRegistry(projectRoot, params = {}) {
 
   // Apply pagination
   const totalMatched = allMatches.length;
-  const results = allMatches.slice(offset, offset + limit);
-  const truncated = hitMaxScan || (allMatches.length > offset + limit);
+  const results = [];
+  let responseBytes = 0;
+  for (const match of allMatches.slice(offset, offset + limit)) {
+    responseBytes += estimateJsonBytes(match);
+    // The first row always goes out, so paging by next_offset always advances.
+    if (results.length > 0 && responseBytes > maxBytes) break;
+    results.push(match);
+  }
+  const nextOffset = offset + results.length;
+  const hasMore = nextOffset < totalMatched;
 
   return {
     scanRoot: relative(projectRoot, scanRoot).replace(/\\/g, '/') || 'Content',
     total_scanned: files.length,
     total_matched: totalMatched,
-    truncated,
+    truncated: scanCapped || hasMore,
+    scan_capped: scanCapped,
+    has_more: hasMore,
+    ...(hasMore ? { next_offset: nextOffset } : {}),
     offset,
     matches: results.length,
     errors: errors.length ? errors : undefined,
@@ -304,6 +366,7 @@ function buildRequestedPropertyRows(requestedNames, parsed) {
     }
   }
 
+  const failure = streamFailure(parsed);
   return requestedNames.map(name => {
     if (Object.prototype.hasOwnProperty.call(parsed.properties, name)) {
       const value = parsed.properties[name];
@@ -320,17 +383,27 @@ function buildRequestedPropertyRows(requestedNames, parsed) {
       return { name, status: 'unsupported', ...stripPackageIndex(rest) };
     }
 
-    return {
-      name,
-      status: parsed.truncated ? 'unknown_due_to_truncation' : 'not_serialized_default',
-    };
+    if (parsed.truncated) return { name, status: 'unknown_due_to_truncation' };
+    return failure ? { name, status: 'unread', reason: failure } : { name, status: 'not_serialized_default' };
   });
 }
 
-function readPropertyExport(ctx, exportEntry, maxBytes) {
+/**
+ * Why a property stream was not read to its end, or null when it was. Until
+ * the terminator is seen, an absent property may simply not have been reached.
+ */
+function streamFailure(parsed) {
+  const marker = (parsed.unsupported ?? []).find(m => m?.name === '__stream__');
+  if (marker) return marker.reason;
+  if (parsed.terminated !== false) return null;
+  return (parsed.unsupported ?? []).at(-1)?.reason ?? 'stream_not_terminated';
+}
+
+function readPropertyExport(ctx, exportEntry, maxBytes, propertyFilter = null) {
   return readExportProperties(ctx.buf, exportEntry, ctx.names, {
     ...ctx,
     maxBytes,
+    propertyFilter,
   });
 }
 
@@ -360,6 +433,7 @@ function formatExportRow(entry, index, exports, imports) {
       ? resolvePackageIndex(outerExport.classIndex, exports, imports, 'objectName')
       : null,
     b_is_asset: entry.bIsAsset,
+    object_flags: decodeObjectFlags(entry.objectFlags ?? 0),
     serial_size: entry.serialSize,
   };
 }
@@ -730,9 +804,12 @@ export function buildSubobjectResponseRow(row, parsed, opts = {}) {
   const {
     filterNames = null,
     requestedPropertyNames = null,
+    // The same export read with the name filter applied, so a large unrequested
+    // property can't push a requested one past the budget.
+    requestedParsed = parsed,
     remainingBytes = Infinity,
   } = opts;
-  const filtered = filterParsedProperties(parsed, filterNames);
+  const filtered = filterParsedProperties(requestedParsed, filterNames);
   const unsupported = dedupeUnsupported(filtered.unsupported);
 
   if (remainingBytes <= 0) {
@@ -750,10 +827,10 @@ export function buildSubobjectResponseRow(row, parsed, opts = {}) {
     unsupported,
     property_count_returned: filtered.propertyCountReturned,
     property_count_total: parsed.propertyCount,
-    truncated: parsed.truncated,
+    truncated: requestedParsed.truncated,
   };
   if (requestedPropertyNames && requestedPropertyNames.length > 0) {
-    out.requested_properties = buildRequestedPropertyRows(requestedPropertyNames, parsed);
+    out.requested_properties = buildRequestedPropertyRows(requestedPropertyNames, requestedParsed);
   }
   const collision = summarizeCollisionProperties(parsed.properties);
   if (collision) out.collision = collision;
@@ -830,9 +907,7 @@ export async function inspectBlueprint(projectRoot, params) {
     index: i + 1, // FPackageIndex (positive = export N-1)
     objectName: e.objectName,
     className: resolvePackageIndex(e.classIndex, exports, imports, 'objectName'),
-    classPackage: e.classIndex < 0
-      ? (imports[-e.classIndex - 1]?.classPackage ?? null)
-      : null,
+    classPackage: classPackageOf(e, ctx),
     superClass: resolvePackageIndex(e.superIndex, exports, imports, 'objectName'),
     outerName: resolvePackageIndex(e.outerIndex, exports, imports, 'objectName'),
     bIsAsset: e.bIsAsset,
@@ -895,7 +970,8 @@ function isPlacedActor(exportEntry, exports, imports) {
   const excludeClasses = [
     'Function', 'K2Node_', 'EdGraph', 'BlueprintGeneratedClass',
     'Texture2D', 'MaterialInstance', 'BodySetup', 'Model', 'Polys',
-    'LandscapeTextureHash', 'BookMarks', 'AssetImportData', 'EditorOnlyData'
+    'LandscapeTextureHash', 'BookMarks', 'AssetImportData', 'EditorOnlyData',
+    'LevelScriptBlueprint', 'ObjectRedirector',
   ];
   for (const excl of excludeClasses) {
     if (className && className.includes(excl)) return false;
@@ -905,78 +981,63 @@ function isPlacedActor(exportEntry, exports, imports) {
   return outerName && (outerName.includes('PersistentLevel') || outerName === 'Level');
 }
 
-// Component names we preferentially pick as the "root" when an actor has
-// multiple children. Order matches UE's default SceneComponent naming for
-// common actor subclasses.
-const KNOWN_ROOT_COMPONENT_NAMES = new Set([
-  'DefaultSceneRoot', 'CollisionCylinder', 'CollisionCapsule', 'CollisionBox',
-  'CapsuleComponent', 'StaticMeshComponent0', 'SkeletalMeshComponent0',
-  'LightComponent0', 'RootComponent',
-]);
-
-// Editor-only auxiliary components we'd rather skip when selecting a root —
-// they carry transform overrides only in rare cases, but they're not the
-// actor's spatial root.
-const AUX_COMPONENT_CLASS_PATTERNS = [
-  /^ArrowComponent$/, /^BillboardComponent$/, /^BillBoardComponent$/,
-  /^TextRenderComponent$/,
-];
-
-/**
- * Given a placed actor export at position `i` (0-based), find its root
- * component export by outerIndex reverse scan. Returns the root component's
- * export row, or null if no children resolve.
- *
- * V9.5 correction #1: only ~10% of placed actors serialize a RootComponent
- * ObjectProperty; the dominant path is outerIndex reverse lookup.
- */
-function findRootComponentExport(actorIdx, exports, imports) {
-  const actorPackageIndex = actorIdx + 1;  // 1-based FPackageIndex
-  const children = exports.filter(c => c.outerIndex === actorPackageIndex);
-  if (children.length === 0) return null;
-  // Preference 1: known root-component name match.
-  const byName = children.find(c => KNOWN_ROOT_COMPONENT_NAMES.has(c.objectName));
-  if (byName) return byName;
-  // Preference 2: non-auxiliary component (strip ArrowComponent/Billboard/etc).
-  const nonAux = children.filter(c => {
-    const cls = resolvePackageIndex(c.classIndex, exports, imports, 'objectName');
-    if (!cls) return true;
-    return !AUX_COMPONENT_CLASS_PATTERNS.some(p => p.test(cls));
-  });
-  if (nonAux.length === 1) return nonAux[0];
-  if (nonAux.length > 1) return nonAux[0];
-  // Fall back to the first child.
-  return children[0];
+/** Property rows of one component, or a reason they can't be trusted. */
+function readComponent(ctx, exportEntry) {
+  const parsed = readExportProperties(ctx.buf, exportEntry, ctx.names, ctx);
+  return { properties: parsed.properties, failure: streamFailure(parsed) };
 }
 
 /**
- * Read RelativeLocation/RelativeRotation/RelativeScale3D from a component
- * export. Returns a transform object or null if all three are at class default.
+ * Resolve a placed actor's root transform.
+ *
+ * The actor's own RootComponent reference names the root. Guessing it from the
+ * child components goes wrong as soon as a Blueprint adds a component that has
+ * no transform, or one named like another actor's root.
+ *
+ * Returns `transform_status`:
+ *   - serialized: `transform` holds the saved values. A null part is at the
+ *     component's class default.
+ *   - class_default: the root was read and saves no transform.
+ *   - unresolved: nothing is known; `transform_unresolved` gives the reason.
  */
-function readComponentTransform(buf, compExport, names, ctx) {
-  const r = readExportProperties(buf, compExport, names, ctx);
-  const loc = r.properties.RelativeLocation;
-  const rot = r.properties.RelativeRotation;
-  const scl = r.properties.RelativeScale3D;
-  // When ALL three are missing the actor is at class default — return null per
-  // V9.5 correction #3 (sparse transforms are intended behaviour, not errors).
-  if (!loc && !rot && !scl) return null;
+function resolveActorTransform(ctx, actorEntry) {
+  const unresolved = reason => ({ transform: null, transform_status: 'unresolved', transform_unresolved: reason });
+  const actor = readComponent(ctx, actorEntry);
+  const rootRef = actor.properties.RootComponent;
+  if (rootRef?.kind !== 'export') return unresolved(actor.failure ?? 'no_root_component_saved');
+  const root = readComponent(ctx, ctx.exports[rootRef.packageIndex - 1]);
+  const { RelativeLocation: loc, RelativeRotation: rot, RelativeScale3D: scl, AttachParent: parent } = root.properties;
+  const unreadable = [loc, rot, scl].find(value => value?.unsupported);
+  if (unreadable) return unresolved(unreadable.reason);
+  if (root.failure) return unresolved(root.failure);
+  // An attached actor's saved transform is relative to that parent, not to the
+  // world. Some roots name themselves as parent; that is no attachment.
+  const attached = parent?.kind === 'export' && parent.packageIndex !== rootRef.packageIndex
+    ? { transform_relative_to: attachmentName(ctx, parent.packageIndex) } : {};
+  if (!loc && !rot && !scl) return { transform: null, transform_status: 'class_default', ...attached };
   return {
-    location: loc ? [loc.x, loc.y, loc.z] : null,
-    rotation: rot ? [rot.pitch, rot.yaw, rot.roll] : null,
-    scale:    scl ? [scl.x, scl.y, scl.z] : null,
+    transform: {
+      location: loc ? [loc.x, loc.y, loc.z] : null,
+      rotation: rot ? [rot.pitch, rot.yaw, rot.roll] : null,
+      scale: scl ? [scl.x, scl.y, scl.z] : null,
+    },
+    transform_status: 'serialized',
+    ...attached,
   };
+}
+
+function attachmentName(ctx, componentIndex) {
+  const component = ctx.exports[componentIndex - 1];
+  const owner = resolvePackageIndex(component.outerIndex, ctx.exports, ctx.imports, 'objectName');
+  return `${owner}.${component.objectName}`;
 }
 
 /**
  * list_level_actors — Enumerate placed actors in a .umap with transforms.
  *
- * Transforms are resolved via outerIndex reverse scan (V9.5 #1): for each
- * placed actor, scan the export table for entries whose outerIndex points
- * back to the actor, pick the root component among those children, and read
- * its RelativeLocation/Rotation/Scale3D properties. Actors at class default
- * (no transform override serialized) return `transform: null` — this is the
- * expected behaviour for ~50-60% of real map actors, not an error.
+ * Each actor's transform comes from the component its RootComponent property
+ * names. `transform_status` tells a root at its class default from one that
+ * could not be resolved; both have `transform: null`.
  *
  * Pagination (limit/offset) keeps dense maps (Bridges2 has 2,519 actors,
  * 346 KB unpaginated) callable within MCP response caps. The
@@ -994,7 +1055,7 @@ export async function listLevelActors(projectRoot, params) {
   const mapPath = assetPath.endsWith('.umap') || assetPath.endsWith('.uasset')
     ? assetPath : assetPath + '.umap';
   const ctx = await parseAssetForPropertyRead(projectRoot, mapPath);
-  const { diskPath, stats, buf, names, imports, exports } = ctx;
+  const { diskPath, stats, imports, exports } = ctx;
 
   // Collect placed actors with their original export index for outerIndex lookup.
   const placed = [];
@@ -1026,28 +1087,16 @@ export async function listLevelActors(projectRoot, params) {
   }
 
   const page = placed.slice(offset, offset + limit);
-  const actors = page.map(({ index, entry }) => {
-    // P7: fixed key ordering — name, className, classPackage, outer, bIsAsset,
-    // transform, (unsupported if present). `transform` is always present with
-    // null as the class-default sentinel; `unsupported` only appears on error.
+  const actors = page.map(({ entry }) => {
+    // P7: fixed key ordering. `transform` is always present.
     const row = {
       name: entry.objectName,
       className: resolvePackageIndex(entry.classIndex, exports, imports, 'objectName'),
-      classPackage: entry.classIndex < 0
-        ? (imports[-entry.classIndex - 1]?.classPackage ?? null)
-        : null,
+      classPackage: classPackageOf(entry, ctx),
       outer: resolvePackageIndex(entry.outerIndex, exports, imports, 'objectName'),
       bIsAsset: entry.bIsAsset,
-      transform: null,
+      ...resolveActorTransform(ctx, entry),
     };
-    const root = findRootComponentExport(index, exports, imports);
-    if (root) {
-      try {
-        row.transform = readComponentTransform(buf, root, names, ctx);
-      } catch (err) {
-        row.unsupported = [{ name: 'transform', reason: 'root_component_parse_failed' }];
-      }
-    }
     return row;
   });
 
@@ -1060,6 +1109,11 @@ export async function listLevelActors(projectRoot, params) {
   });
 }
 
+// Property values are saved as differences from the class default object, so a
+// clean read of an untouched asset is empty.
+const ALL_DEFAULTS_NOTE = 'This export was read to its end and saves no property values: every property is at its class default. '
+  + 'Class defaults are not stored in this package; read them from the class default object or a live editor.';
+
 /**
  * read_asset_properties — Read serialized UPROPERTY values from a specific
  * export in a .uasset/.umap.
@@ -1070,9 +1124,8 @@ export async function listLevelActors(projectRoot, params) {
  *   - Otherwise, prefer the package-root export whose object name matches
  *     the asset path leaf, then fall back through the shared export selector.
  *
- * property_names filter runs AFTER full-stream parse — the stream has to
- * be walked sequentially (FPropertyTag sizes are declared inline), so
- * the filter trims output without changing parse cost.
+ * property_names applies while the stream is walked, before max_bytes: values
+ * nobody asked for are stepped over and cost none of the budget.
  */
 export async function readAssetProperties(projectRoot, params) {
   const assetPath = params.asset_path;
@@ -1136,7 +1189,7 @@ export async function readAssetProperties(projectRoot, params) {
   if (!target) throw new Error('No exports found in asset');
 
   const structType = resolvePackageIndex(target.classIndex, exports, imports, 'objectName');
-  const parsed = readPropertyExport(ctx, target, maxBytes);
+  const parsed = readPropertyExport(ctx, target, maxBytes, filterNames);
 
   const filtered = filterParsedProperties(parsed, filterNames);
 
@@ -1157,6 +1210,7 @@ export async function readAssetProperties(projectRoot, params) {
   if (requestedPropertyNames && requestedPropertyNames.length > 0) {
     result.requested_properties = buildRequestedPropertyRows(requestedPropertyNames, parsed);
   }
+  if (parsed.terminated && parsed.propertyCount === 0) result.note = ALL_DEFAULTS_NOTE;
 
   if (includeSubobjects) {
     const parsedSubobjects = new Map();
@@ -1173,7 +1227,8 @@ export async function readAssetProperties(projectRoot, params) {
       exports,
       imports,
       rootExportIndex: exportIndex,
-      rootProperties: parsed.properties,
+      // Discovery follows every reference, whatever the caller asked to see.
+      rootProperties: filterNames ? readPropertyExport(ctx, target, maxBytes).properties : parsed.properties,
       propertiesForExportIndex: (zeroBasedIndex) => parseSubobjectExport(zeroBasedIndex).properties,
       maxDepth: subobjectDepth,
       limit: subobjectLimit,
@@ -1192,6 +1247,8 @@ export async function readAssetProperties(projectRoot, params) {
       const built = buildSubobjectResponseRow(row, subParsed, {
         filterNames,
         requestedPropertyNames,
+        requestedParsed: filterNames && remainingSubobjectBytes > 0
+          ? readPropertyExport(ctx, exports[row.export_index - 1], maxBytes, filterNames) : subParsed,
         remainingBytes: remainingSubobjectBytes,
       });
       remainingSubobjectBytes -= built.bytesUsed;

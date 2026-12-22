@@ -279,18 +279,25 @@ function makeLogger(server, stderr) {
   };
 }
 
+/**
+ * Refuse arguments a tool doesn't declare. Zod drops them silently by default,
+ * so a misspelled filter used to widen the query without any sign of it.
+ */
+function strictArguments(shape, message) {
+  if (message) return z.object(shape).strict(message);
+  const names = Object.keys(shape);
+  const accepted = names.length ? `Accepted arguments: ${names.join(', ')}` : 'This tool takes no arguments';
+  const errorMap = (issue, ctx) => ({ message: issue.code === z.ZodIssueCode.unrecognized_keys
+    ? `Unknown argument: ${issue.keys.join(', ')}. ${accepted}` : ctx.defaultError });
+  return z.object(shape, { errorMap }).strict();
+}
+
 function buildOfflineSchemaShape(def) {
-  const shape = buildZodSchema(def.params);
-  return def.strict_arguments ? z.object(shape).strict() : shape;
+  return strictArguments(buildZodSchema(def.params));
 }
 
 function buildTcpSchemaShape(def) {
-  if (def.unknownArgumentMessage) return z.object(def.schema).strict(def.unknownArgumentMessage);
-  const shape = {};
-  for (const [paramName, zodField] of Object.entries(def.schema)) {
-    shape[paramName] = zodField;
-  }
-  return shape;
+  return strictArguments(def.schema, def.unknownArgumentMessage);
 }
 
 function registerToolGroup(server, toolsetManager, projectContext, log, dispatchRegistry, toolsetName, label, defs, schemaBuilder, executor) {

@@ -486,6 +486,14 @@ try {
       assert.equal(response.result?.isError ?? Boolean(response.error), true);
       assert.match(JSON.stringify(response), /path_prefix/);
     });
+    await check('wire: every tool layer names an undeclared argument and the accepted ones', async () => {
+      const offline = await callTool('query_asset_registry', { class: 'DataTable' });
+      assert.match(JSON.stringify(offline), /Unknown argument: class\. Accepted arguments: class_name/);
+      const none = await callTool('list_plugins', { verbose: true });
+      assert.match(JSON.stringify(none), /Unknown argument: verbose\. This tool takes no arguments/);
+      const live = await callTool('call_tool', { tool: 'get_actors', arguments: { nmae: 'Hero' } });
+      assert.match(JSON.stringify(live), /Unknown argument: nmae\. /);
+    });
     await check('wire: read_package_inspection without kind is a tool error, not a thrown exception', async () => {
       const response = await callTool('read_package_inspection', { asset_path: '/Game/Anim/AM_Swing' });
       assert.equal(response.result?.isError ?? Boolean(response.error), true);

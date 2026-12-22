@@ -369,13 +369,14 @@ t.assert(
 );
 
 const supportedValuesSection = extractMarkdownSection(toolSurfaceDoc, '### Supported Values And Boundaries');
-const expectedMapKeyCapabilities = new Set(['scalar']);
-const expectedMapValueCapabilities = new Set([
+const expectedMapKeyCapabilities = new Set([
   'scalar',
   'StructProperty',
   'SoftObjectProperty',
   'SoftClassProperty',
+  'TextProperty',
 ]);
+const expectedMapValueCapabilities = expectedMapKeyCapabilities;
 const documentedMapKeyCapabilities = extractLabeledCodeSet(supportedValuesSection, '- Map keys:');
 const documentedMapValueCapabilities = extractLabeledCodeSet(supportedValuesSection, '- Map values:');
 const mapKeyDelta = compareSets(expectedMapKeyCapabilities, documentedMapKeyCapabilities);

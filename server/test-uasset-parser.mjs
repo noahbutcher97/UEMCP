@@ -2077,18 +2077,20 @@ function testContainerSyntheticScalars() {
                   'T2 synth: TMap<Name, SoftObjectProperty> decodes a soft reference value');
   }
 
-  // Tier 2 (D46): TMap<StructProperty<_>, *> → struct_key_map marker.
+  // A struct key is read like a struct value: native bytes, then the int value.
   {
-    const buf = Buffer.alloc(8);  // NumRemoved=0, Count=0
-    const tag = { flags: 0x00, size: buf.length, type: 'MapProperty',
+    const vector = Buffer.alloc(24);
+    [1, 2, 3].forEach((v, i) => vector.writeDoubleLE(v, i * 8));
+    const buf = Buffer.concat([int32Bytes(0), int32Bytes(1), vector, int32Bytes(7)]);
+    const tag = { flags: 0x08, size: buf.length, type: 'MapProperty',
                   typeParams: [
                     { name: 'StructProperty', params: [{ name: 'Vector', params: [] }] },
                     { name: 'IntProperty', params: [] },
                   ] };
     const result = containerHandlers.get('MapProperty')(new Cursor(buf), tag, [],
                                                         { structHandlers, containerHandlers });
-    runner.assert(result?.__unsupported__ === true && result?.reason === 'struct_key_map',
-                  'T2 synth: struct-keyed TMap emits struct_key_map marker');
+    runner.assert(JSON.stringify(result) === '[{"key":{"x":1,"y":2,"z":3},"value":7}]',
+                  'T2 synth: struct-keyed TMap decodes its native key');
   }
 
   // Scalar key + unsupported value category.
@@ -2555,8 +2557,8 @@ async function testPinBlockOffsetCP1() {
       Buffer.concat([int32LE(1), name('Small')])), name('None')]);
     const ambiguous = readTaggedPropertyStream(new Cursor(enumNames), enumNames.length, types,
       { ...opts, containerHandlers: buildContainerHandlers() });
-    runner.assert(ambiguous.terminated && ambiguous.properties.Members.unsupported,
-      'a legacy enumerated-byte array cannot silently return the first byte of a serialized name');
+    runner.assert(ambiguous.terminated && JSON.stringify(ambiguous.properties.Members) === '["Small"]',
+      'a legacy enumerated-byte array reads the serialized name, never its first byte');
     const safe = Buffer.alloc(8);
     safe.writeBigUInt64LE(BigInt(Number.MAX_SAFE_INTEGER));
     const unsigned = Buffer.concat([

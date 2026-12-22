@@ -67,11 +67,19 @@ export const UE5_SCRIPT_SERIALIZATION_OFFSET = 1010;
 // EUnrealEngineObjectUEVersion (UE4-era) values that gate FObjectExport fields.
 // Ordinals computed from the implicit enum numbering rooted at
 // VER_UE4_OLDEST_LOADABLE_PACKAGE = 214.
+export const UE5_LARGE_WORLD_COORDINATES = 1004;
+export const UE5_PROPERTY_TAG_EXTENSION = 1011;
 export const UE5_PROPERTY_TAG_COMPLETE_TYPE_NAME = 1012;
 export const UE4_ARRAY_PROPERTY_INNER_TAGS = 282;
 export const UE4_STRUCT_GUID_IN_PROPERTY_TAG = 441;
 export const UE4_PROPERTY_GUID_IN_PROPERTY_TAG = 503;
-export const UE4_PROPERTY_TAG_SET_MAP_SUPPORT = 508;
+export const UE4_PROPERTY_TAG_SET_MAP_SUPPORT = 509;
+export const UE4_INNER_ARRAY_TAG_INFO = 500;
+export const UE4_NAME_HASHES_SERIALIZED = 504;
+export const UE4_ADDED_SEARCHABLE_NAMES = 510;
+export const UE4_ADDED_PACKAGE_SUMMARY_LOCALIZATION_ID = 516;
+export const UE4_ADDED_PACKAGE_OWNER = 518;
+export const UE4_ASSETREGISTRY_DEPENDENCYFLAGS = 521;
 export const UE4_LOAD_FOR_EDITOR_GAME = 365;
 export const UE4_COOKED_ASSETS_IN_EDITOR_SUPPORT = 485;
 export const UE4_PRELOAD_DEPENDENCIES_IN_COOKED_EXPORTS = 507;
@@ -98,6 +106,12 @@ export const MAX_HEADER_WINDOW_BYTES = 64 * 1_048_576;
 
 // VER_UE4_OLDEST_LOADABLE_PACKAGE (engine refuses older).
 export const UE4_MIN_VERSION = 214;
+
+// Oldest UE4 package version whose whole layout this reader has been checked
+// against. The engine still loads older files, but their summary, name table
+// and property tags differ in ways no available package exercises, so they are
+// refused by name instead of being misread.
+export const UE4_OLDEST_SUPPORTED_VERSION = UE4_NAME_HASHES_SERIALIZED;
 
 // ── Cursor ───────────────────────────────────────────────────
 
@@ -344,6 +358,12 @@ export function parseSummary(cur) {
 
   const fileVersionLicenseeUE = cur.readInt32();
 
+  const versions = resolveEffectiveVersions({ fileVersionUE4, fileVersionUE5, fileVersionLicenseeUE });
+  if (versions.ue4 < UE4_OLDEST_SUPPORTED_VERSION) {
+    throw new Error(`unsupported package version ${fileVersionUE4} (legacy file version ${legacyFileVersion}): `
+      + `the oldest supported UE4 package version is ${UE4_OLDEST_SUPPORTED_VERSION}`);
+  }
+
   // SavedHash + TotalHeaderSize moved here in PACKAGE_SAVED_HASH (1016).
   // For older files the legacy FGuid + TotalHeaderSize appear later.
   let savedHash = '';
@@ -376,8 +396,12 @@ export function parseSummary(cur) {
     softObjectPathsOffset = cur.readInt32();
   }
 
-  // LocalizationId (editor-only; cooked packages skip it).
-  const localizationId = cur.readFString();
+  // Several fields below exist only from a given UE4 package version on, and
+  // some only while editor-only data is kept. Reading one that is absent shifts
+  // every later offset, usually without an error.
+  const hasEditorOnlyData = (packageFlags & PKG_FILTER_EDITOR_ONLY) === 0;
+  const localizationId = hasEditorOnlyData && versions.ue4 >= UE4_ADDED_PACKAGE_SUMMARY_LOCALIZATION_ID
+    ? cur.readFString() : '';
 
   // GatherableTextData.
   const gatherableTextDataCount = cur.readInt32();
@@ -406,7 +430,7 @@ export function parseSummary(cur) {
   const softPackageReferencesCount = cur.readInt32();
   const softPackageReferencesOffset = cur.readInt32();
 
-  const searchableNamesOffset = cur.readInt32();
+  const searchableNamesOffset = versions.ue4 >= UE4_ADDED_SEARCHABLE_NAMES ? cur.readInt32() : 0;
   const thumbnailTableOffset = cur.readInt32();
 
   // UE 5.7 (UE5 version ≥ IMPORT_TYPE_HIERARCHIES, 1018) inserts an import-type-
@@ -420,11 +444,15 @@ export function parseSummary(cur) {
   }
 
   // Pre-PACKAGE_SAVED_HASH files write an FGuid here.
-  if (!hasSavedHash) {
-    cur.skip(16);
-  }
+  const legacyGuid = hasSavedHash ? '' : cur.readGuid();
 
-  const persistentGuid = cur.readGuid();
+  // Before ADDED_PACKAGE_OWNER the engine uses the package GUID as the
+  // persistent one. Versions 518 and 519 also store the owner's GUID.
+  let persistentGuid = legacyGuid;
+  if (hasEditorOnlyData && versions.ue4 >= UE4_ADDED_PACKAGE_OWNER) {
+    persistentGuid = cur.readGuid();
+    if (versions.ue4 < UE4_NON_OUTER_PACKAGE_IMPORT) cur.skip(16);
+  }
 
   // Generations: int32 count then count × { int32 ExportCount, int32 NameCount }.
   const generationCount = cur.readInt32();
@@ -457,8 +485,9 @@ export function parseSummary(cur) {
   // ChunkIDs: TArray<int32>.
   cur.skipFixedArray(4);
 
-  const preloadDependencyCount = cur.readInt32();
-  const preloadDependencyOffset = cur.readInt32();
+  const hasPreloadDependencies = versions.ue4 >= UE4_PRELOAD_DEPENDENCIES_IN_COOKED_EXPORTS;
+  const preloadDependencyCount = hasPreloadDependencies ? cur.readInt32() : -1;
+  const preloadDependencyOffset = hasPreloadDependencies ? cur.readInt32() : 0;
 
   let namesReferencedFromExportDataCount = nameCount;
   if (fileVersionUE5 >= UE5_NAMES_REFERENCED_FROM_EXPORT_DATA) {
@@ -769,8 +798,9 @@ export function readExportTable(cur, summary, names) {
 
 /**
  * Read the FAssetRegistryData block at summary.assetRegistryDataOffset.
- * Layout (UE 5.6 uncooked):
- *   int64 DependencyDataOffset
+ * Layout (uncooked):
+ *   int64 DependencyDataOffset   only from ASSETREGISTRY_DEPENDENCYFLAGS (521)
+ *                                on, and never in cooked packages
  *   int32 ObjectCount
  *   per object: ObjectPath FString, ObjectClassName FString,
  *               int32 TagCount, TagCount × (Key FString, Value FString)
@@ -785,7 +815,10 @@ export function readAssetRegistryData(cur, summary) {
   const { assetRegistryDataOffset } = summary;
   if (!assetRegistryDataOffset) return { dependencyDataOffset: 0, objects: [] };
   cur.seek(assetRegistryDataOffset);
-  const dependencyDataOffset = cur.readInt64AsNumber();
+  const { ue4 } = resolveEffectiveVersions(summary);
+  const hasDependencyData = ue4 >= UE4_ASSETREGISTRY_DEPENDENCYFLAGS
+    && ((summary.packageFlags ?? 0) & PKG_FILTER_EDITOR_ONLY) === 0;
+  const dependencyDataOffset = hasDependencyData ? cur.readInt64AsNumber() : -1;
   const objectCount = cur.readInt32();
   const objects = new Array(objectCount);
   for (let i = 0; i < objectCount; i++) {
@@ -913,9 +946,10 @@ function readPropertyTypeName(cur, names) {
  * The type-specific block only applies when the Type FName has no number
  * suffix — the engine guards it on `Tag.Type.GetNumber() == NAME_NO_NUMBER_INTERNAL`.
  */
-function readLegacyPropertyTag(cur, names, ue4Version) {
+export function readLegacyPropertyTag(cur, names, ue4Version, ue5Version = 0) {
   const nameIdx = cur.readInt32();
   const nameNum = cur.readInt32();
+  if (names[nameIdx] === undefined) throw new Error(`property name index ${nameIdx} is out of range`);
   const name = formatFName(names[nameIdx], nameNum);
   if (names[nameIdx] === 'None' && nameNum === 0) return { terminator: true };
 
@@ -950,6 +984,7 @@ function readLegacyPropertyTag(cur, names, ue4Version) {
   if (ue4Version >= UE4_PROPERTY_GUID_IN_PROPERTY_TAG) {
     if (cur.readUInt8() !== 0) propertyGuid = cur.readGuid();
   }
+  const unsupportedExtensions = ue5Version >= UE5_PROPERTY_TAG_EXTENSION && !skipPropertyTagExtensions(cur);
 
   return {
     terminator: false,
@@ -960,13 +995,25 @@ function readLegacyPropertyTag(cur, names, ue4Version) {
     flags,
     arrayIndex,
     propertyGuid,
-    unsupportedExtensions: false,
+    unsupportedExtensions,
   };
+}
+
+/**
+ * Consume the extension block of a property tag: a flags byte, then an
+ * override operation (uint8) and a bool (int32) when bit 0x02 is set. Returns
+ * false for a flag this reader doesn't know, whose payload size is unknown.
+ */
+function skipPropertyTagExtensions(cur) {
+  const extensions = cur.readUInt8();
+  if (extensions & ~0x02) return false;
+  if (extensions & 0x02) cur.skip(1 + 4);
+  return true;
 }
 
 export function readPropertyTag(cur, names, opts = {}) {
   if (opts.legacyPropertyTags) {
-    return readLegacyPropertyTag(cur, names, opts.ue4Version ?? 0);
+    return readLegacyPropertyTag(cur, names, opts.ue4Version ?? 0, opts.ue5Version ?? 0);
   }
   const name = readFNameAtCursor(cur, names);
   if (name === 'None') return { terminator: true };
@@ -977,8 +1024,7 @@ export function readPropertyTag(cur, names, opts = {}) {
   if (flags & PTAG_HAS_ARRAY_INDEX) arrayIndex = cur.readInt32();
   let propertyGuid = null;
   if (flags & PTAG_HAS_PROPERTY_GUID) propertyGuid = cur.readGuid();
-  // FPropertyTagExtensions is variable-size and rare; we flag + skip-by-size.
-  const unsupportedExtensions = Boolean(flags & PTAG_HAS_PROPERTY_EXTS);
+  const unsupportedExtensions = Boolean(flags & PTAG_HAS_PROPERTY_EXTS) && !skipPropertyTagExtensions(cur);
   return {
     terminator: false,
     name,
@@ -1083,6 +1129,23 @@ function propertyStreamPrefix(exportEntry) {
 }
 
 /**
+ * UAssetImportData::Serialize writes its source files as one JSON FString
+ * ahead of the tagged properties. Packages that predate the recorded script
+ * range (1010) give no other hint, so step over the string only when it is
+ * the JSON array that class writes.
+ */
+function skipImportSourceJson(cur, exportEntry, end, opts) {
+  const classRef = exportEntry.classIndex < 0 ? opts.resolve?.(exportEntry.classIndex) : null;
+  if (!classRef?.objectName?.endsWith('ImportData')) return;
+  const start = cur.tell();
+  try {
+    const json = cur.readFString();
+    if (cur.tell() <= end && json.startsWith('[') && json.trimEnd().endsWith(']')) return;
+  } catch { /* no JSON string here */ }
+  cur.seek(start);
+}
+
+/**
  * Walk the FPropertyTag stream of an export and return a map of property
  * name → decoded value (or `{unsupported, reason, ...}` marker).
  *
@@ -1166,7 +1229,8 @@ export function readExportProperties(buf, exportEntry, names, opts = {}) {
     };
   }
   cur.seek(start);
-  // Legacy packages (below PROPERTY_TAG_COMPLETE_TYPE_NAME) have NO leading
+  if (!prefix) skipImportSourceJson(cur, exportEntry, end, opts);
+  // Packages below PROPERTY_TAG_EXTENSION have NO leading
   // byte — the stream opens directly on a property FName. Consuming one there
   // desyncs immediately, which is why every such export was rejected below as
   // having an unexpected preamble.
@@ -1202,6 +1266,11 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
   let nodeGuid = null;
   let truncated = false;
   let terminated = false;
+  // A nested stream that hit the budget reports it here, so its container is
+  // marked rather than returned as if it were whole.
+  const truncation = opts.truncation ?? { nested: 0 };
+  const firstArrayIndex = new Map();
+  const staticArrays = new Set();
 
   while (cur.tell() < endOffset) {
     let tag;
@@ -1223,6 +1292,14 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
       break;
     }
 
+    // A name filter applies before the budget, so an unrequested property
+    // can't spend the bytes a requested one needs. Nested streams read whole.
+    if (opts.propertyFilter && !opts.propertyFilter.has(tag.name)) {
+      cur.seek(valueEnd);
+      propertyCount += 1;
+      continue;
+    }
+
     if (responseBytes >= maxBytes) {
       truncated = true;
       if (unsupported.filter(u => u.reason === 'size_budget_exceeded').length < 20) {
@@ -1236,6 +1313,7 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
     let value;
     let isUnsupported = false;
     let unsupportedMarker = null;
+    let valueBytes = 0;
 
     if (tag.unsupportedExtensions) {
       isUnsupported = true;
@@ -1243,10 +1321,25 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
     } else {
       try {
         const fieldPath = opts.fieldPath ? opts.fieldPath + '.' + tag.name : tag.name;
+        truncation.nested = 0;
         value = dispatchPropertyValue(cur, tag, names, {
-          ...opts, fieldPath, rootProperty: opts.rootProperty ?? tag.name,
+          ...opts, propertyFilter: null, truncation, fieldPath, rootProperty: opts.rootProperty ?? tag.name,
           instanceIssues: opts.instanceIssues ?? unsupported,
         });
+        if (truncation.nested > 0 && !value?.__unsupported__) {
+          value = { __unsupported__: true, reason: PARSER_REASONS.sizeBudgetExceeded };
+        }
+        truncation.nested = 0;
+        // Decoded text is often several times its saved size, so the caller's
+        // budget counts what the caller receives.
+        if (!opts.truncation && maxBytes !== Infinity && !value?.__unsupported__) {
+          valueBytes = Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8');
+          if (valueBytes > maxBytes) {
+            value = { __unsupported__: true, reason: PARSER_REASONS.sizeBudgetExceeded, decoded_bytes: valueBytes };
+            valueBytes = 0;
+            truncated = true;
+          }
+        }
         if (value && value.__unsupported__) {
           isUnsupported = true;
           // Carry forward any detail fields (struct_name, inner_type, detail, etc.)
@@ -1264,6 +1357,24 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
     // handler under- or over-consume bugs.
     cur.seek(valueEnd);
 
+    // Static array elements repeat one name. Keep every element instead of
+    // letting the last one replace the others.
+    const store = (stored) => {
+      const existing = properties[tag.name];
+      if (existing === undefined || !Object.hasOwn(properties, tag.name)) {
+        properties[tag.name] = tag.arrayIndex > 0 && !isUnsupported ? { __arrayIndex: tag.arrayIndex, value: stored } : stored;
+        firstArrayIndex.set(tag.name, tag.arrayIndex);
+        return;
+      }
+      if (!staticArrays.has(tag.name)) {
+        const first = firstArrayIndex.get(tag.name);
+        const value0 = first > 0 && existing?.__arrayIndex === first ? existing.value : existing;
+        properties[tag.name] = { __staticArray: { [first]: value0 } };
+        staticArrays.add(tag.name);
+      }
+      properties[tag.name].__staticArray[tag.arrayIndex] = stored;
+    };
+
     if (isUnsupported) {
       const entry = {
         unsupported: true,
@@ -1272,10 +1383,10 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
         size_bytes: tag.size,
         ...unsupportedMarker,
       };
-      properties[tag.name] = entry;
+      store(entry);
       unsupported.push({ name: tag.name, ...entry, unsupported: undefined });
     } else {
-      properties[tag.name] = tag.arrayIndex > 0 ? { __arrayIndex: tag.arrayIndex, value } : value;
+      store(value);
       // Preserve the raw property value. Blueprint graph identities use FGuid::ToString(Digits).
       if (tag.name === 'NodeGuid' && tag.typeParams?.[0]?.name === 'Guid' && typeof value === 'string' && /^[a-fA-F0-9]{32}$/.test(value)) {
         nodeGuid = opts.legacyPropertyTags || (tag.flags & PTAG_BINARY_OR_NATIVE_SER)
@@ -1283,17 +1394,92 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
       }
     }
     propertyCount += 1;
-    responseBytes += tag.size;
+    responseBytes += Math.max(tag.size, valueBytes);
   }
 
+  if (truncated && opts.truncation) truncation.nested += 1;
   return { properties, unsupported, propertyCount, truncated, terminated, nodeGuid };
 }
+
+// AssetObjectProperty and AssetClassProperty are the names packages saved
+// before UE 4.18 use for SoftObjectProperty and SoftClassProperty.
+export const SOFT_REFERENCE_PROPERTY_TYPES = new Set([
+  'SoftObjectProperty', 'SoftClassProperty', 'AssetObjectProperty', 'AssetClassProperty',
+]);
 
 // FPropertyTypeNameBuilder::AddPath stores outers from package to nearest owner.
 // Older tags can carry only the leaf name.
 export function serializedStructPath(type) {
   if (!type?.name) return null;
   return type.params?.length ? [...type.params.map(outer => outer.name), type.name].join('.') : type.name;
+}
+
+// Handler refusals that a self-describing tagged stream may still answer.
+const UNKNOWN_NATIVE_LAYOUT_REASONS = new Set([
+  PROPERTY_READ_REASON_GROUPS.structLayouts.bodyInstanceNativeLayoutUnknown,
+]);
+
+/**
+ * Read one StructProperty value.
+ *
+ * A registered handler knows a struct's binary layout. It must consume the
+ * declared size exactly: a handler that reads past it has decoded the next
+ * property's bytes, and its answer looks valid. Anything else is tried as a
+ * tagged sub-stream, which describes itself, needs no asset load for user
+ * structs, and proves itself by ending with "None" on the last declared byte.
+ *
+ * That proof also covers structs flagged HasBinaryOrNativeSerialize without a
+ * handler. The flag only says the struct has a custom Serialize(); many of
+ * those (FConstraintInstance, FAnimNotifyEvent, FAlphaBlend) return false and
+ * leave the engine to write ordinary tags.
+ */
+function readStructPropertyValue(cur, tag, names, opts) {
+  const structName = tag.typeParams?.[0]?.name ?? null;
+  const identity = serializedStructPath(tag.typeParams?.[0]);
+  const start = cur.tell();
+  const end = start + tag.size;
+  const handler = identity && opts.structHandlers?.get(identity);
+  const native = Boolean(tag.flags & PTAG_BINARY_OR_NATIVE_SER);
+  // Legacy tags carry no native flag, so the layout that fits exactly decides.
+  const flagChoices = opts.legacyPropertyTags
+    ? [tag.flags | PTAG_BINARY_OR_NATIVE_SER, tag.flags & ~PTAG_BINARY_OR_NATIVE_SER] : [tag.flags];
+  for (const flags of handler ? flagChoices : []) {
+    cur.seek(start);
+    let value;
+    try {
+      value = handler(cur, { ...tag, flags }, names, opts);
+    } catch (err) {
+      if (opts.legacyPropertyTags) continue;
+      throw err;
+    }
+    if (!value?.__unsupported__ && cur.tell() === end) return value;
+    if (opts.legacyPropertyTags) continue;
+    if (value?.__unsupported__ && !UNKNOWN_NATIVE_LAYOUT_REASONS.has(value.reason)) return value;
+    if (!value?.__unsupported__) {
+      return { __unsupported__: true, reason: PARSER_REASONS.structPayloadSizeMismatch, struct_name: identity };
+    }
+  }
+  cur.seek(start);
+  if (tag.size > 0) {
+    const sub = readTaggedPropertyStream(cur, end, names, opts);
+    if (opts.instanceDepth && (!sub.terminated || sub.unsupported.length || sub.truncated)) {
+      return { __unsupported__: true, reason: 'incomplete_instance_field', struct_name: structName };
+    }
+    const complete = sub.terminated && cur.tell() === end;
+    if (complete && sub.truncated) {
+      return { __unsupported__: true, reason: PARSER_REASONS.sizeBudgetExceeded, struct_name: identity };
+    }
+    // Eight native bytes can spell an empty stream (an FName member set to
+    // None), so a native struct needs at least one tag as evidence.
+    if (complete && (!native || sub.propertyCount > 0)) {
+      if (opts.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structName);
+      return sub.properties;
+    }
+    if (!native && !opts.legacyPropertyTags) {
+      return { __unsupported__: true, reason: PARSER_REASONS.structStreamIncomplete, struct_name: identity };
+    }
+  }
+  return { __unsupported__: true, reason: PARSER_REASONS.unknownStruct, struct_name: identity };
 }
 
 /**
@@ -1303,32 +1489,7 @@ export function serializedStructPath(type) {
  */
 function dispatchPropertyValue(cur, tag, names, opts) {
   const { type } = tag;
-  if (type === 'StructProperty') {
-    const structName = tag.typeParams?.[0]?.name ?? null;
-    // Other handlers rely on the modern native/tagged flag, absent in legacy
-    // tags. Keep their existing fallback until their legacy layouts are known.
-    const identity = serializedStructPath(tag.typeParams?.[0]);
-    const handler = identity && (!opts.legacyPropertyTags || structName === 'Guid')
-      && opts.structHandlers?.get(identity);
-    if (handler) return handler(cur, tag, names, opts);
-    // Agent 10.5 tier 3 (D47): unknown struct tagged-fallback.
-    // UUserDefinedStruct and engine structs without a registered handler
-    // serialize as tagged FPropertyTag sub-streams terminated by "None"
-    // when flag 0x08 (HasBinaryOrNativeSerialize) is clear. Walking the
-    // sub-stream is self-describing — no UDS asset load required for
-    // value-decoding. Bounds set to valueStart+size so a missing terminator
-    // can't walk into the next property's bytes.
-    if (!(tag.flags & PTAG_BINARY_OR_NATIVE_SER) && tag.size > 0) {
-      const endOffset = cur.tell() + tag.size;
-      const sub = readTaggedPropertyStream(cur, endOffset, names, opts);
-      if (opts.instanceDepth && (!sub.terminated || sub.unsupported.length || sub.truncated)) {
-        return { __unsupported__: true, reason: 'incomplete_instance_field', struct_name: structName };
-      }
-      if (opts.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structName);
-      return sub.properties;
-    }
-    return { __unsupported__: true, reason: PARSER_REASONS.unknownStruct, struct_name: identity };
-  }
+  if (type === 'StructProperty') return readStructPropertyValue(cur, tag, names, opts);
   if (type === 'ArrayProperty' || type === 'SetProperty' || type === 'MapProperty') {
     const handler = opts.containerHandlers?.get(type);
     if (handler) return handler(cur, tag, names, opts);
@@ -1339,15 +1500,24 @@ function dispatchPropertyValue(cur, tag, names, opts) {
     return { __unsupported__: true, reason: PARSER_REASONS.delegateNotSerialized };
   }
   if (type === 'TextProperty') {
+    const end = cur.tell() + tag.size;
+    try {
+      const text = readTextPropertyValue(cur, names, opts);
+      if (text !== null && cur.tell() === end) return text;
+    } catch { /* an unsupported history keeps the explicit marker below */ }
     return { __unsupported__: true, reason: PARSER_REASONS.localizedText };
   }
-  if (type === 'SoftObjectProperty' || type === 'SoftClassProperty') {
+  if (SOFT_REFERENCE_PROPERTY_TYPES.has(type)) {
     const handler = opts.structHandlers?.get('SoftObjectPath');
     if (handler) return handler(cur, tag, names, opts);
     return { __unsupported__: true, reason: PARSER_REASONS.unknownPropertyType, detail: type };
   }
 
+  const valueStart = cur.tell();
   const val = readScalarPropertyValue(cur, tag, names, opts);
+  if (val !== null && val !== undefined && type !== 'BoolProperty' && cur.tell() !== valueStart + tag.size) {
+    return { __unsupported__: true, reason: PARSER_REASONS.valueReadFailed, detail: `${type} payload size mismatch` };
+  }
   if (val === null || val === undefined) {
     return { __unsupported__: true, reason: PARSER_REASONS.unknownPropertyType, detail: type };
   }
@@ -1436,22 +1606,23 @@ const FTEXT_DEV_NOTES_VERSION = 260;
 /**
  * How does this package lay out its tagged-property stream?
  *
- * Below `PROPERTY_TAG_COMPLETE_TYPE_NAME` the tag uses the legacy layout AND
- * the stream has no leading byte. The 1-byte "preamble" the reader consumes on
- * modern packages does not exist there — legacy exports begin directly with a
- * property FName, which is why every one of them was rejected as having an
- * unexpected preamble.
+ * Two gates one version apart. Below `PROPERTY_TAG_COMPLETE_TYPE_NAME` (1012)
+ * the tag uses the legacy layout. The 1-byte serialization-control "preamble"
+ * of an object's stream, and the extension byte that ends each legacy tag,
+ * arrived with `PROPERTY_TAG_EXTENSION` (1011), so a 1011 package has a
+ * preamble and legacy tags at once.
  *
  * @param {{fileVersionUE4?: number, fileVersionUE5?: number}} summary
- * @returns {{legacyPropertyTags: boolean, ue4Version: number, hasStreamPreamble: boolean}}
+ * @returns {{legacyPropertyTags: boolean, ue4Version: number, ue5Version: number, hasStreamPreamble: boolean}} plus the pin layout flags, which text and pin-type properties share
  */
 export function propertyTagLayoutForPackage(summary) {
   const ue5 = Number(summary?.fileVersionUE5) || 0;
-  const legacy = ue5 < UE5_PROPERTY_TAG_COMPLETE_TYPE_NAME;
   return {
-    legacyPropertyTags: legacy,
+    legacyPropertyTags: ue5 < UE5_PROPERTY_TAG_COMPLETE_TYPE_NAME,
     ue4Version: Number(summary?.fileVersionUE4) || 0,
-    hasStreamPreamble: !legacy,
+    ue5Version: ue5,
+    hasStreamPreamble: ue5 >= UE5_PROPERTY_TAG_EXTENSION,
+    ...pinBlockLayoutForPackage(summary),
   };
 }
 
@@ -1680,7 +1851,10 @@ function readPinBody(cur, names, exportEnd, opts = {}) {
   // uint8 Direction.
   const dirByte = cur.readUInt8();
   const direction = dirByte === 0 ? 'EGPD_Input' : dirByte === 1 ? 'EGPD_Output' : null;
-  // FEdGraphPinType.
+  // FEdGraphPinType. Its leading PinCategory tells exec pins from data pins.
+  const pinTypeOffset = cur.tell();
+  const pin_category = readFNameAtCursor(cur, names);
+  cur.seek(pinTypeOffset);
   skipEdGraphPinType(cur, opts);
   // FString DefaultValue.
   const defaultValue = cur.readFString();
@@ -1712,7 +1886,7 @@ function readPinBody(cur, names, exportEnd, opts = {}) {
   const bOrphanedPin = (bitField & (1 << 5)) !== 0;
   const default_is_ignored = (bitField & (1 << 3)) !== 0;
 
-  const out = { pin_id, name: pin_name, direction, linked_to_raw, sub_pins_raw, parent_pin_raw, default_is_ignored, bOrphanedPin };
+  const out = { pin_id, name: pin_name, direction, pin_category, linked_to_raw, sub_pins_raw, parent_pin_raw, default_is_ignored, bOrphanedPin };
   if (defaultValue !== '') out.default_value = defaultValue;
   if (autogeneratedDefaultValue !== '') out.autogenerated_default_value = autogeneratedDefaultValue;
   if (defaultObject) out.default_object = defaultObject;
@@ -1833,6 +2007,24 @@ export function readFText(cur, opts = {}) {
   throw new Error(`unsupported FText HistoryType=${historyType} at offset ${cur.tell() - 1}`);
 }
 
+/**
+ * Read an FText held by a property. Returns its source string, a
+ * `{stringTable, key}` reference for a string-table text, or null for a
+ * generated text (a formatted number, date or pattern) that has no one source
+ * string. The caller checks the bytes consumed.
+ */
+export function readTextPropertyValue(cur, names, opts = {}) {
+  const start = cur.tell();
+  cur.skip(4); // Flags
+  const historyType = cur.readInt8();
+  if (historyType === 11) { // StringTableEntry
+    return { stringTable: readFNameAtCursor(cur, names), key: cur.readFString() };
+  }
+  if (historyType !== 0 && historyType !== -1) return null;
+  cur.seek(start);
+  return readFText(cur, opts);
+}
+
 function skipFText(cur, opts) {
   readFText(cur, opts);
 }
@@ -1874,6 +2066,30 @@ function skipEdGraphPinType(cur, opts = {}) {
   if (opts.hasSinglePrecisionFloatPinDefaults !== false) cur.skip(4);
 }
 
+/** Read the FEdGraphPinType that skipEdGraphPinType steps over. */
+export function readEdGraphPinType(cur, names, opts = {}) {
+  const ref = () => {
+    const index = cur.readInt32();
+    return index === 0 ? null : opts.resolve?.(index) ?? { packageIndex: index };
+  };
+  const bool = () => cur.readInt32() !== 0;
+  const type = {
+    category: readFNameAtCursor(cur, names), subCategory: readFNameAtCursor(cur, names), subCategoryObject: ref(),
+    container: ['none', 'array', 'set', 'map'][cur.readUInt8()] ?? 'unknown',
+  };
+  if (type.container === 'map') {
+    type.valueType = {
+      category: readFNameAtCursor(cur, names), subCategory: readFNameAtCursor(cur, names), subCategoryObject: ref(),
+      isConst: bool(), isWeakPointer: bool(), isUObjectWrapper: bool(),
+    };
+  }
+  Object.assign(type, { isReference: bool(), isWeakPointer: bool() });
+  cur.skip(4 + 8 + 16); // FSimpleMemberReference
+  Object.assign(type, { isConst: bool(), isUObjectWrapper: bool() });
+  if (opts.hasSinglePrecisionFloatPinDefaults !== false) cur.skip(4);
+  return type;
+}
+
 /**
  * Skip an FEdGraphTerminalType (32 bytes when bools serialized as int32).
  *   FName TerminalCategory                       (8)
@@ -1912,6 +2128,34 @@ function readPinReferenceSingle(cur) {
     owning_node_package_index: cur.readInt32(),
     pin_id: guidBytesToOracleHex(cur.readBytes(16)),
   };
+}
+
+/** Why a node's pin block could not be read, for replies that must not look unlinked. */
+export function pinBlockFailure(block) {
+  const failedPin = block.pins.find(pin => pin.malformed);
+  if (failedPin) return `pin_block_unreadable: ${failedPin.error}`;
+  if (block.sentinel === null) return 'property_stream_unterminated';
+  if (block.malformed) return 'pin_block_malformed';
+  if (!block.nodeGuid) return 'node_guid_missing';
+  return null;
+}
+
+/**
+ * Object path of a graph export below its asset, such as
+ * "AnimGraph.AnimGraphNode_StateMachine_0.Locomotion". Object names are unique
+ * within their outer, so the path is unique in the package.
+ */
+export function graphExportPath(exports, exportIndex) {
+  const parts = [];
+  const seen = new Set();
+  let entry = exports[exportIndex - 1];
+  // The asset export itself (no outer) is the root and is left out.
+  while (entry && !seen.has(entry) && (entry.outerIndex > 0 || parts.length === 0)) {
+    seen.add(entry);
+    parts.unshift(entry.objectName);
+    entry = exports[entry.outerIndex - 1];
+  }
+  return parts.join('.');
 }
 
 /**
@@ -1995,6 +2239,7 @@ export function resolveLinkedToEdges(buf, exports, imports, names, opts = {}) {
   // Pass 1: parse each graph-node export's pin block into a working entry.
   // Keyed by 1-based export index to match FPackageIndex semantics.
   const parsedByExportIdx = new Map();
+  const unreadable = [];
   for (let i = 0; i < exports.length; i++) {
     const exp = exports[i];
     if (!isGraphNodeExportClass(classOf(exp))) continue;
@@ -2002,6 +2247,7 @@ export function resolveLinkedToEdges(buf, exports, imports, names, opts = {}) {
     const pb = parsePinBlock(buf, exp, names, opts);
     if (pb.malformed || !pb.nodeGuid) {
       stats.malformedNodes++;
+      unreadable.push({ outerIndex: exp.outerIndex, node_id: i + 1, class_name: classOf(exp), reason: pinBlockFailure(pb) });
       continue;
     }
     parsedByExportIdx.set(i + 1, {
@@ -2022,21 +2268,34 @@ export function resolveLinkedToEdges(buf, exports, imports, names, opts = {}) {
   // Helper: one-hop outer walk → graph key. Each UEdGraphNode's outerIndex
   // points to its owning UEdGraph export; that export's objectName IS the
   // graph name Oracle uses ('EventGraph', 'UserConstructionScript',
-  // function-graph names like 'ApplyVFX_Material_Aura', etc.).
-  const graphNameFor = (node) => {
-    const outer = node.outerIndex;
-    if (outer > 0 && exports[outer - 1]) {
-      return exports[outer - 1].objectName;
+  // function-graph names like 'ApplyVFX_Material_Aura', etc.). Nested graphs
+  // repeat names ("Transition"), so a repeated one is keyed by its path.
+  const graphKeys = new Map();
+  const outersByName = new Map();
+  for (const { outerIndex } of [...parsedByExportIdx.values(), ...unreadable]) {
+    const name = exports[outerIndex - 1]?.objectName;
+    if (name === undefined) continue;
+    if (!outersByName.has(name)) outersByName.set(name, new Set());
+    outersByName.get(name).add(outerIndex);
+  }
+  for (const [name, outers] of outersByName) {
+    for (const outer of outers) {
+      const owner = exports[exports[outer - 1].outerIndex - 1];
+      const nested = owner !== undefined && isGraphNodeExportClass(classOf(owner));
+      graphKeys.set(outer, outers.size === 1 || !nested ? name : graphExportPath(exports, outer));
     }
-    // Fallback: unknown outer → place under synthetic key.
-    return '__unknown_graph__';
+  }
+  const graphs = {};
+  const graphFor = (outerIndex) => {
+    // Unknown outer → synthetic key.
+    const key = graphKeys.get(outerIndex) ?? '__unknown_graph__';
+    return graphs[key] ??= { export_index: outerIndex, nodes: {}, unreadable_nodes: [] };
   };
 
   // Pass 2: group nodes by graph, emit Oracle-aligned shape, resolve edges.
-  const graphs = {};
+  for (const { outerIndex, ...row } of unreadable) graphFor(outerIndex).unreadable_nodes.push(row);
   for (const node of parsedByExportIdx.values()) {
-    const graphName = graphNameFor(node);
-    if (!graphs[graphName]) graphs[graphName] = { nodes: {} };
+    const graph = graphFor(node.outerIndex);
     stats.nodesEmitted++;
 
     const pinsOut = {};
@@ -2046,9 +2305,15 @@ export function resolveLinkedToEdges(buf, exports, imports, names, opts = {}) {
       stats.pinsEmitted++;
 
       const linkedOut = [];
+      const unresolved = [];
       for (const ref of p.linked_to_raw) {
         const tgtNode = targetNodeByPkgIdx(ref.owning_node_package_index);
-        if (!tgtNode) { stats.danglingEdges++; continue; }
+        if (!tgtNode) {
+          stats.danglingEdges++;
+          const target = exports[ref.owning_node_package_index - 1];
+          unresolved.push({ node_id: ref.owning_node_package_index, class_name: target ? classOf(target) : null, pin_id: ref.pin_id });
+          continue;
+        }
         linkedOut.push({ node_guid: tgtNode.nodeGuid, pin_id: ref.pin_id });
         stats.edgesEmitted++;
       }
@@ -2056,8 +2321,10 @@ export function resolveLinkedToEdges(buf, exports, imports, names, opts = {}) {
       pinsOut[p.pin_id] = {
         name: p.name ?? '',
         direction: p.direction,
+        category: p.pin_category,
         linked_to: linkedOut,
       };
+      if (unresolved.length) pinsOut[p.pin_id].unresolved_links = unresolved;
       if ('default_value' in p) pinsOut[p.pin_id].default_value = p.default_value;
       if ('autogenerated_default_value' in p) {
         pinsOut[p.pin_id].autogenerated_default_value = p.autogenerated_default_value;
@@ -2066,7 +2333,8 @@ export function resolveLinkedToEdges(buf, exports, imports, names, opts = {}) {
       if ('default_text_value' in p) pinsOut[p.pin_id].default_text_value = p.default_text_value;
     }
 
-    graphs[graphName].nodes[node.nodeGuid] = {
+    graph.nodes[node.nodeGuid] = {
+      export_index: node.exportIdx,
       class_name: node.className,
       pins: pinsOut,
     };
