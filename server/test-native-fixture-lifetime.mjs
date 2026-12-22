@@ -10,6 +10,7 @@ const base = 'plugin/UEMCP/Source/UEMCP/Private/Tests/';
 const core = 'native-fixture-lifetime';
 const rendered = 'native-fixture-lifetime-rendered';
 const rig = 'native-fixture-lifetime-rigvm';
+const rigEditing = 'native-rigvm-graph-editing';
 const families = [
   ['EdgeOnlyBPSerializerTests.cpp', core, ['UEMCP.SerializationOracle.PinDefaultSupplement']],
   ['UEMCPAssetEditorCaptureTests.cpp', core, ['UEMCP.AssetEditorCapture.CaptureUnsupportedHelper', 'UEMCP.AssetEditorCapture.FixtureExternalOwner', 'UEMCP.AssetEditorCapture.FixturePartialSetup']],
@@ -22,6 +23,7 @@ const families = [
   ['UEMCPMontageTimelineTests.cpp', core, ['UEMCP.Animation.MontageTimeline']],
   ['UEMCPOwnedComponentEditTests.cpp', core, ['FixtureExternalOwner', 'FixtureInterruptedEdit', 'FixturePartialSetup'].map(name => `UEMCP.OwnedComponentEdit.${name}`)],
   ['UEMCPOwnedPieTests.cpp', core, ['UEMCP.PIEOwnership.QueuedReplacement', 'UEMCP.PIEOwnership.TimedOutStart']],
+  ['UEMCPRigVMAuthoringTests.cpp', rigEditing, ['UEMCP.RigVM.GraphEditing']],
   ['UEMCPRigVMInspectionTests.cpp', rig, ['UEMCP.RigVM.RuntimeAssetInspection']],
 ];
 // Transport and pixels exercise values. UEMCPTestObject supplies a reflected type.
@@ -44,7 +46,7 @@ function checkSources(root, classified) {
   return files;
 }
 checkSources(base, [...families.map(([file]) => file), ...otherUnits, ...worldFixture, ...sharedHeaders]);
-for (const profile of [core, rendered, rig]) {
+for (const profile of [core, rendered, rig, rigEditing]) {
   const required = families.filter(([, route]) => route === profile).flatMap(([, , cases]) => cases);
   const manifest = loadTestProfile(profile);
   const actual = manifest.suites[0].cases;

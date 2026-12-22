@@ -106,6 +106,19 @@ Traversal follows up to 32 table identities and eight levels. The direct reader 
 
 `get_rigvm_graph` inspects nested graphs and local function libraries on RigVM client assets. Supply the public package path for both Control Rig Blueprints and runtime assets that keep their graphs in an editor-only companion. When the asset exposes no live authoring model, `RIGVM_EDITOR_MODEL_UNAVAILABLE` points to `read_package_inspection` for supported saved data. Use each graph's path together with its node name or pin path to identify an endpoint. The link list is directed from source pin to target pin. Unlinked pins retain their defaults. Orphaned pins and unresolved links appear in `issues` and set `complete` to false. A per-call `max_pins` budget defaults to 4,096. A read that exceeds the topology or text budget returns `RIGVM_INSPECTION_LIMIT`.
 
+Every `get_rigvm_graph` read returns a `revision`. It covers what the read returns: every graph, each node with its type and position, its pins, and its resolved links. Unit nodes report their `struct` and `method`, and nodes made from a template report its notation as `template`. Orphaned pins and unresolved links are outside the revision, and an edit does not refuse a read with `complete: false`, so check `complete` and `issues` before editing.
+
+### Editing a rig graph
+
+1. Read `get_rigvm_graph` and keep its `revision`.
+2. Find node types with `find_rigvm_node_types`. It returns struct paths with their pins, and template notations for nodes whose pin types resolve on connection.
+3. Call `edit_rigvm_graph` with `expected_revision` and 1 to 64 `operations`: `add_node` (a struct, a template or an existing variable), `remove_node`, `move_node`, `set_default`, `connect` and `disconnect`. You name each new node, so later operations in the same call can connect it.
+4. Call `compile_rigvm_asset` and read its `errors` and `warnings`. Save separately once the result is right.
+
+The call applies every operation or none. A refusal names the failing operation by index and leaves the graph and the package's dirty flag as they were. A successful call is one Undo step in the rig editor's own history. `STALE_GRAPH` means the rig changed since the read: read it again. `connect` refuses an input that already has a link unless you pass `replace: true`, and `set_default` refuses a pin whose value comes from a link. `ROLLBACK_INCOMPLETE` means Unreal could not restore the graph exactly; read it before continuing.
+
+These tools need an idle editor (no PIE). They do not create variables, functions, collapsed graphs, bones, controls or new rig assets.
+
 For a saved read, call `export_asset_inspection` with the package path and `kind` set to `rigvm` or `chooser`. Save intentionally first if the asset has unsaved changes. Export checks the loaded package against the engine's hash of its saved header and exports. It writes a versioned snapshot under the attached project's `Saved/UEMCP/Inspections`. It accepts editor packages up to 64 MiB with a supported engine save hash. Older packages with no usable save hash can still be inspected live.
 
 With Unreal closed, call `read_saved_asset_inspection` to read that export. It reports the snapshot origin and source SHA-256 and rejects a changed source package, a mismatched payload digest or an unsupported schema. Unsaved editor changes are visible through the live tool while the saved snapshot continues to describe the disk version. After saving new changes, export again to refresh the snapshot.

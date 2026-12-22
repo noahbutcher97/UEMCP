@@ -813,6 +813,18 @@
         }
       ]
     },
+    "native-rigvm-graph-editing": {
+      "runner": "native",
+      "scope": "Batch edits, refusal rollback, Undo/Redo, variables and compile on an unsaved Control Rig. Skips where Control Rig is disabled.",
+      "capabilities": ["engine", "nullrhi"],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPRigVMAuthoringTests.cpp"
+      ],
+      "suites": [{
+        "name": "native",
+        "cases": ["UEMCP.RigVM.GraphEditing"]
+      }]
+    },
     "native-fixture-lifetime-chooser": {
       "runner": "native",
       "scope": "Caller-held destination survives refused multi-asset Chooser provisioning on a fresh owned fixture host with Chooser authoring.",

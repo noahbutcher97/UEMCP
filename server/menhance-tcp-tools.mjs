@@ -33,7 +33,38 @@ let MENHANCE_WIRE_MAP = {};
 // that render running, and the next call timed out behind it.
 const MENHANCE_TIMEOUT_OVERRIDES = {
   get_asset_preview_render: 60_000,
+  // An edit reads the whole rig before and after, and an open rig editor redraws in between.
+  edit_rigvm_graph: 30_000,
+  compile_rigvm_asset: 60_000,
 };
+
+const rigAssetPath = z.string().min(7).max(512).regex(/^\/Game\/[^.\s]+$/).describe('Exact /Game package name');
+const rigName = z.string().min(1).max(128);
+const rigPinPath = z.string().min(3).max(1024).describe('Node.Pin, or Node.Pin.SubPin, from get_rigvm_graph or find_rigvm_node_types');
+const rigPosition = z.array(z.number().finite()).length(2).describe('[x, y] in the graph');
+const RigVMOperation = z.discriminatedUnion('op', [
+  z.object({
+    op: z.literal('add_node'),
+    name: rigName.describe('New node name. Later operations in this call can use it'),
+    struct: z.string().min(1).max(512).optional().describe('Node struct path from find_rigvm_node_types. Give one of struct, template or variable'),
+    method: rigName.optional().describe('Struct method; default Execute'),
+    template: z.string().min(1).max(4096).optional().describe('Template notation from find_rigvm_node_types'),
+    variable: rigName.optional().describe('Existing rig or local variable'),
+    access: z.enum(['get', 'set']).optional().describe('Required with variable'),
+    position: rigPosition.optional(),
+  }).strict(),
+  z.object({ op: z.literal('remove_node'), node: rigName }).strict(),
+  z.object({ op: z.literal('move_node'), node: rigName, position: rigPosition }).strict(),
+  z.object({
+    op: z.literal('set_default'), pin: rigPinPath,
+    value: z.string().max(65536).describe('Unreal text form, such as 1.5, True or (X=1.0,Y=0.0,Z=0.0)'),
+  }).strict(),
+  z.object({
+    op: z.literal('connect'), source: rigPinPath, target: rigPinPath,
+    replace: z.boolean().optional().describe('Replace the link already on target; refused otherwise'),
+  }).strict(),
+  z.object({ op: z.literal('disconnect'), source: rigPinPath, target: rigPinPath }).strict(),
+]);
 
 /**
  * Build wire-type map for this M-enhance subset.
@@ -349,6 +380,32 @@ export const MENHANCE_SCHEMAS = {
     description: 'Inspect a live RigVM model using the public asset path, including Control Rig Blueprints and runtime assets with editor data. Returns nested graphs, nodes, pin paths, defaults and directed links within each graph.',
     schema: { asset_path: z.string().min(1).max(512).describe('Exact /Game package name'), max_pins: z.number().int().min(1).max(4096).optional() },
     isReadOp: true,
+  },
+  find_rigvm_node_types: {
+    structuredErrors: true,
+    description: 'Search the Control Rig / RigVM node types this editor can add, by name, keyword or category. Returns struct paths with their pins, and template notations, to pass to edit_rigvm_graph.',
+    schema: {
+      query: z.string().trim().min(1).max(128).describe('Words that must all match, such as "two bone ik"'),
+      limit: z.number().int().min(1).max(50).optional().describe('Default 20'),
+    },
+    isReadOp: true,
+  },
+  edit_rigvm_graph: {
+    structuredErrors: true,
+    description: 'Edit a live Control Rig / RigVM graph: add, remove and move nodes, set pin defaults, connect and disconnect pins. All operations apply or none do, as one Undo step in the rig editor. Read get_rigvm_graph first and pass its revision. Does not compile or save.',
+    schema: {
+      asset_path: rigAssetPath,
+      expected_revision: z.string().regex(/^[0-9A-Fa-f]{40}$/).describe('revision from get_rigvm_graph or the previous edit'),
+      graph_path: z.string().min(1).max(1024).optional().describe('Graph path from get_rigvm_graph; default is the main graph'),
+      operations: z.array(RigVMOperation).min(1).max(64).describe('Applied in order'),
+    },
+    isReadOp: false,
+  },
+  compile_rigvm_asset: {
+    structuredErrors: true,
+    description: 'Compile a live Control Rig / RigVM asset and return its errors and warnings. Does not save.',
+    schema: { asset_path: rigAssetPath },
+    isReadOp: false,
   },
   export_asset_inspection: {
     description: 'Export a clean saved RigVM or Chooser model inspection for engine-free readback. Use read_saved_asset_inspection after the editor closes.',

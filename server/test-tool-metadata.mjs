@@ -135,6 +135,9 @@ const REQUIRED_ANNOTATED_TOOLS = new Set([
   'add_montage_section',
   'set_montage_next_section',
   'add_montage_notify',
+  'find_rigvm_node_types',
+  'edit_rigvm_graph',
+  'compile_rigvm_asset',
 ]);
 
 function collectTools(toolsData) {
@@ -706,11 +709,11 @@ try {
   // 149 = 144 + 5: EN-24/EN-25 added five visual-capture tools and removed
   // the never-registered capture_active_editor_tab (status: planned, so it
   // was not part of the prior 144). 152 = 149 + 3: D202 added describe_tool,
-  // call_tool and call_mutating_tool to management. 189 = 187 + 2: offline
+  // call_tool and call_mutating_tool to management. 192 = 187 + 2: offline
   // list_asset_imports and find_asset_referencers.
   t.assert(
-    listedRows.length === 189 && listedByName.has('get_pie_ownership') && listedByName.has('find_asset_referencers'),
-    'independent all-enabled tools/list inventory contains 189 registered tools including guarded PIE discovery and offline referencers',
+    listedRows.length === 192 && listedByName.has('get_pie_ownership') && listedByName.has('find_asset_referencers'),
+    'independent all-enabled tools/list inventory contains 192 registered tools including guarded PIE discovery and offline referencers',
     `listed=${listedRows.length}`,
   );
 

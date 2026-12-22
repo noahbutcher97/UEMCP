@@ -54,6 +54,8 @@ const LIVE_MUTATION_OVERRIDES = new Set([
   // File writers, including captures with optional output paths.
   'regenerate_sidecar',
   'export_asset_inspection',
+  'edit_rigvm_graph',
+  'compile_rigvm_asset',
   'take_screenshot',
   'get_asset_preview_render',
   'get_viewport_screenshot',

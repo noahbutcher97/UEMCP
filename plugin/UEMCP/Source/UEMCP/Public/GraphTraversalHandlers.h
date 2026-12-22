@@ -27,4 +27,6 @@ namespace UEMCP
 
 	void RegisterGraphTraversalHandlers(FMCPCommandRegistry& Registry);
 	void RegisterRigVMHandlers(FMCPCommandRegistry& Registry);
+	/** find_rigvm_node_types, edit_rigvm_graph and compile_rigvm_asset. */
+	void RegisterRigVMAuthoringHandlers(FMCPCommandRegistry& Registry);
 }
