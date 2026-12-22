@@ -494,6 +494,36 @@ bool FUEMCPAssetEditorCaptureOpenEditorTabsTest::RunTest(const FString& Paramete
 	TestEqual(TEXT("capture_asset_editor with an unknown tab_id"),
 		CodeOf(Dispatch(TEXT("capture_asset_editor"), BadTab)), FString(TEXT("TAB_NOT_FOUND")));
 
+	// A second editor normally opens in front of the first. Every tab of the first
+	// is then hidden, and must be refused rather than captured blank or miscounted.
+	FFixtureAsset Front;
+	if (!Front.Blueprint.IsValid() || !OpenFixtureEditor(Front))
+	{
+		AddError(TEXT("could not open the second fixture editor"));
+		return false;
+	}
+	const TSharedPtr<FJsonObject> Behind = ResultOf(Dispatch(TEXT("list_asset_editor_tabs"), AssetParams(Fixture.PackagePath)));
+	int32 Hidden = 0;
+	if (Behind->TryGetArrayField(TEXT("tabs"), Tabs) && Tabs)
+	{
+		for (const TSharedPtr<FJsonValue>& Entry : *Tabs)
+		{
+			const TSharedPtr<FJsonObject> Tab = Entry->AsObject();
+			bool bVisible = true;
+			TestTrue(TEXT("is_visible is reported"), Tab->TryGetBoolField(TEXT("is_visible"), bVisible));
+			if (bVisible) continue;
+			++Hidden;
+			TSharedPtr<FJsonObject> Probe = AssetParams(Fixture.PackagePath);
+			Probe->SetStringField(TEXT("tab_id"), StringFieldOr(Tab, TEXT("tab_id")));
+			TestEqual(TEXT("capture_asset_editor refuses a hidden tab"),
+				CodeOf(Dispatch(TEXT("capture_asset_editor"), Probe)), FString(TEXT("TAB_NOT_VISIBLE")));
+			const FString Expand = CodeOf(Dispatch(TEXT("details_panel_expand_all"), Probe));
+			TestTrue(TEXT("details_panel_expand_all gives no row count for a hidden tab"),
+				Expand == TEXT("TAB_NOT_VISIBLE") || Expand == TEXT("NOT_A_DETAILS_PANEL"));
+		}
+	}
+	if (Hidden == 0) AddInfo(TEXT("skipped: the second editor opened without covering the first"));
+
 	return true;
 }
 

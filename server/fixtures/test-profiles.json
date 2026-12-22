@@ -772,6 +772,27 @@
         }
       ]
     },
+    "native-asset-editor-tabs-rendered": {
+      "runner": "native",
+      "scope": "Asset editor tab listing, hidden-tab refusal and Details addressing in an offscreen rendered Win64 editor.",
+      "capabilities": [
+        "engine",
+        "rendered"
+      ],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPAssetEditorCaptureTests.cpp",
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPFixtureLifetime.h"
+      ],
+      "suites": [
+        {
+          "name": "native",
+          "cases": [
+            "UEMCP.AssetEditorCapture.DetailsPanelTab",
+            "UEMCP.AssetEditorCapture.OpenEditorTabs"
+          ]
+        }
+      ]
+    },
     "native-fixture-lifetime-rendered": {
       "runner": "native",
       "scope": "Toolkit ownership after another editor tick in an offscreen rendered Win64 editor.",
@@ -959,11 +980,13 @@
             "owned capture offline: dispatch preserves EDITOR_NOT_OPEN",
             "owned capture offline: dispatch preserves TAB_NOT_FOUND",
             "owned capture offline: dispatch preserves NOT_A_DETAILS_PANEL",
+            "owned capture offline: dispatch preserves TAB_NOT_VISIBLE",
             "owned capture offline: dispatch preserves CAPTURE_PATH_OUTSIDE_PROJECT",
             "owned capture offline: dispatch preserves CAPTURE_UNSUPPORTED",
             "owned capture offline: dispatch preserves FILE_WRITE_FAILED",
             "owned capture offline: source validates output then target then tab before pixel capture",
             "owned capture offline: source resolves existing owned tabs without opening or focusing",
+            "owned capture offline: source refuses hidden tabs before counting Details rows",
             "owned capture offline: source confines output with normalized project boundary",
             "owned capture offline: source guards Slate and emits PNG with bounded inline bytes",
             "owned capture offline: source uses exact Details type public expansion and bounded row paging",

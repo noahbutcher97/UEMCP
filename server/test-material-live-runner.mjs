@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { materialLiveEditorArgs, readMcpJson, requireMaterialLiveAllowlist, runMaterialLive, verifyLiveIdentity, materialMcpEnvelope } from './run-material-live.mjs';
+import { materialLiveEditorArgs, readMcpJson, requireMaterialLiveAllowlist, runMaterialLive, verifyLiveIdentity, materialMcpEnvelope, waitForListener } from './run-material-live.mjs';
 import { openOwnedEditorSession } from './owned-editor-session.mjs';
 import { runProjectIsolation } from './run-project-isolation.mjs';
 import { TestRunner } from './test-helpers.mjs';
@@ -54,4 +55,16 @@ try {
 } finally {
   rmSync(root, { recursive: true });
 }
+const listener = createServer();
+await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+const { port } = listener.address();
+await new Promise(resolve => listener.close(resolve));
+let checks = 0;
+t.assert(await waitForListener(port, () => ++checks > 3, 5) === false && checks === 4, 'startup wait gives up when the editor exits or time runs out');
+checks = 0;
+const waiting = waitForListener(port, () => ++checks > 400, 5);
+await new Promise(resolve => setTimeout(resolve, 50));
+await new Promise(resolve => listener.listen(port, '127.0.0.1', resolve));
+t.assert(await waiting === true && checks > 1, 'startup wait ends once the editor listens');
+await new Promise(resolve => listener.close(resolve));
 process.exit(t.summary());
