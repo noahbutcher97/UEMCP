@@ -1,16 +1,21 @@
 // Copyright Noah Butcher. All Rights Reserved.
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#include "AssetToolsModule.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Engine/Blueprint.h"
+#include "GameplayTagContainer.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "MCPCommandRegistry.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/NamePermissionList.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UEMCPFixtureLifetime.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 
 namespace UEMCP::GameplayAbilityTests
 {
@@ -62,6 +67,22 @@ namespace UEMCP::GameplayAbilityTests
 		return Settings && Settings->TryGetArrayField(Field, Values) && Values->Num() == 1 ? (*Values)[0]->AsString() : FString();
 	}
 
+	bool SetOngoingQuery(UBlueprint* Blueprint, const TCHAR* TagName)
+	{
+		TArray<UObject*> Parts;
+		GetObjectsWithOuter(Blueprint->GeneratedClass->GetDefaultObject(), Parts);
+		for (UObject* Part : Parts)
+		{
+			const FStructProperty* Field = CastField<FStructProperty>(Part->GetClass()->FindPropertyByName(TEXT("OngoingTagRequirements")));
+			const FStructProperty* Query = Field ? CastField<FStructProperty>(Field->Struct->FindPropertyByName(TEXT("TagQuery"))) : nullptr;
+			if (!Query || Query->Struct != FGameplayTagQuery::StaticStruct()) continue;
+			*Query->ContainerPtrToValuePtr<FGameplayTagQuery>(Field->ContainerPtrToValuePtr<void>(Part)) =
+				FGameplayTagQuery::MakeQuery_MatchAnyTags(FGameplayTagContainer(FGameplayTag::RequestGameplayTag(TagName)));
+			return true;
+		}
+		return false;
+	}
+
 	const TCHAR* const Burn = TEXT("{\"duration_policy\":\"HasDuration\",\"duration\":4,\"period\":0.5,\"stacking_type\":\"AggregateByTarget\",\"stack_limit\":3,")
 		TEXT("\"granted_tags\":[\"Fixture.State.Stunned\"],\"asset_tags\":[\"Fixture.Combat.Block\"],\"ongoing_requirements\":{\"ignore\":[\"Fixture.Combat.Parry\"]},")
 		TEXT("\"cues\":[{\"tags\":[\"Audio.SFX.Footstep\"],\"max_level\":2}],\"modifiers\":[")
@@ -75,7 +96,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEMCPGameplayAbilityAuthoring, "UEMCP.Gameplay
 bool FUEMCPGameplayAbilityAuthoring::RunTest(const FString&)
 {
 	using namespace UEMCP::GameplayAbilityTests;
-	FAsset Effect, Ability;
+	FAsset Effect, Ability, Child, Denied;
+	Tests::FScopedFixtureHistory History;
 	if (!FindObject<UClass>(nullptr, TEXT("/Script/GameplayAbilities.GameplayEffect")))
 	{
 		TestEqual(TEXT("A project without the plugin gets a clear refusal"), FAsset::Code(Effect.Call(TEXT("get_gameplay_asset"))), FString(TEXT("GAMEPLAY_ABILITIES_DISABLED")));
@@ -139,6 +161,26 @@ bool FUEMCPGameplayAbilityAuthoring::RunTest(const FString&)
 	FKismetEditorUtilities::CompileBlueprint(Effect.Blueprint(), EBlueprintCompileOptions::SkipGarbageCollection);
 	TestTrue(TEXT("The effect compiles"), Effect.Blueprint()->Status != BS_Error);
 	TestEqual(TEXT("Compiling keeps the settings"), Effect.Read(), After);
+
+	const FString EffectClass = Effect.Blueprint()->GeneratedClass->GetPathName();
+	const FJson Inherited = Child.Call(TEXT("create_gameplay_effect"), FString(), *FString::Printf(TEXT(",\"parent_class\":\"%s\""), *EffectClass));
+	if (!TestTrue(FString::Printf(TEXT("A class path works as the parent: %s"), *FAsset::Text(Inherited)), FAsset::Settings(Inherited).IsValid())) return false;
+	TestEqual(TEXT("The same path is returned"), Inherited->GetObjectField(TEXT("result"))->GetStringField(TEXT("parent_class")), EffectClass);
+
+	TestTrue(TEXT("A tag query is set on the effect"), SetOngoingQuery(Effect.Blueprint(), TEXT("Fixture.Combat.Block")));
+	const FJson Queried = FAsset::Settings(Effect.Call(TEXT("get_gameplay_asset")));
+	TestTrue(FString::Printf(TEXT("The query is reported: %s"), *FAsset::Text(Queried)),
+		Queried && Queried->GetObjectField(TEXT("ongoing_requirements"))->HasField(TEXT("query_text")) &&
+		Queried->GetObjectField(TEXT("ongoing_requirements"))->GetStringField(TEXT("query_text")).Contains(TEXT("Fixture.Combat.Block")));
+
+	{
+		const TSharedRef<FPathPermissionList> Folders = FAssetToolsModule::GetModule().Get().GetWritableFolderPermissionList();
+		const FName Owner(TEXT("UEMCPGameplayAbilityTests"));
+		Folders->AddDenyListItem(Owner, TEXT("/Game/__UEMCPTests"));
+		ON_SCOPE_EXIT { Folders->UnregisterOwner(Owner); };
+		TestEqual(TEXT("A denied folder is refused"), FAsset::Code(Denied.Call(TEXT("create_gameplay_effect"))), FString(TEXT("READ_ONLY")));
+		TestNull(TEXT("Nothing is created there"), FindPackage(nullptr, *Denied.Path));
+	}
 
 	const FJson Dash = Ability.Call(TEXT("create_gameplay_ability"), FString::Printf(TEXT("{\"asset_tags\":[\"Fixture.Combat.Parry\"],\"activation_blocked_tags\":[\"Fixture.State.Stunned\"],\"net_execution_policy\":\"ServerOnly\",\"cooldown_effect\":\"%s\"}"), *Effect.Path));
 	const FJson DashSettings = FAsset::Settings(Dash);

@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 const assetPath = z.string().min(7).max(512).regex(/^\/Game\/[^.\s]+$/).describe('Exact /Game package name');
 const parentClass = z.string().min(2).max(512).regex(/^\/(?:Script|Game)\//).optional()
-  .describe('/Script class or /Game Blueprint of the same kind; default is the engine base class');
+  .describe('/Script class, /Game Blueprint, or the class path a read returns, of the same kind; default is the engine base class');
 const tag = z.string().min(1).max(256);
 const tags = z.array(tag).max(64);
 const row = shape => z.object(shape).strict();

@@ -129,13 +129,13 @@ For a first-time disk read, call `read_package_inspection` with `asset_path` and
 
 The `gas` toolset needs the Gameplay Abilities plugin in the project; without it every call returns `GAMEPLAY_ABILITIES_DISABLED`. UEMCP reaches the plugin by reflection, so projects that leave it off are unaffected.
 
-1. Create with `create_gameplay_ability` or `create_gameplay_effect`, optionally with a `parent_class` and `settings`. A refused setting leaves no asset behind.
+1. Create with `create_gameplay_ability` or `create_gameplay_effect`, optionally with a `parent_class` and `settings`. `parent_class` takes a `/Script` class, a `/Game` Blueprint path, or the class path that a read returns. A refused setting leaves no asset behind.
 2. Read with `get_gameplay_asset`. It decodes the settings below and returns the engine's own `validation_errors`.
 3. Change with `modify_gameplay_ability` or `modify_gameplay_effect`. Every setting applies or none do, as one Undo step. Settings you leave out stay as they are.
 4. Compile with `compile_blueprint`, then save.
 
 Ability settings cover the tag lists, `instancing_policy`, `net_execution_policy`, `cost_effect` and `cooldown_effect`. Effect settings cover duration, `period`, `modifiers`, `cues`, stacking, the tags the effect has and grants, and its tag requirements. `CONFLICTING_SETTINGS` means Unreal would ignore the setting for that duration policy, such as a period on an Instant effect.
 
-`modifiers`, `cues` and tag lists are replaced whole, so read them first and send every row you want to keep. A modifier takes a plain `magnitude` or a `set_by_caller` tag. The reader returns curves, attribute-based and custom magnitudes as `magnitude_text`; replacing `modifiers` drops them, along with any tag requirements on a modifier. Tags and attributes must already exist in the project. Attribute sets are C++ classes, so `create_attribute_set` stays planned.
+`modifiers`, `cues` and tag lists are replaced whole, so read them first and send every row you want to keep. A modifier takes a plain `magnitude` or a `set_by_caller` tag. The reader returns curves, attribute-based and custom magnitudes as `magnitude_text`; replacing `modifiers` drops them, along with a modifier's own tag requirements, which it returns as `source_requirements` and `target_requirements`. A tag query appears as `query_text`; these tools neither write nor clear it. There is no check for a change made since your read, so read again if someone else is editing the asset. Tags and attributes must already exist in the project. Attribute sets are C++ classes, so `create_attribute_set` stays planned.
 
 To see an effect at runtime, start PIE and use the console command `ShowDebug AbilitySystem`; these tools read and change assets, not running characters.

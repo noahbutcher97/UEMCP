@@ -2,6 +2,7 @@
 // Reaches Gameplay Abilities by reflection. Linking its module would stop UEMCP loading in projects that leave the plugin off.
 #include "GameplayAbilityHandlers.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetToolsModule.h"
 #include "BlueprintHandlerHelpers.h"
 #include "Editor.h"
 #include "Engine/Blueprint.h"
@@ -19,6 +20,7 @@
 #include "ScopedTransaction.h"
 #include "UObject/FieldPathProperty.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 
 namespace UEMCP::GameplayAbilityAssets
 {
@@ -35,11 +37,12 @@ UClass* BaseClass(EKind Kind) { return EngineClass(Kind == EKind::Ability ? TEXT
 
 // ── Reflected fields ─────────────────────────────────────────────────────────
 
-/** A /Script class or a Blueprint's class, only when it is a child of Base. */
+/** A /Script class or a Blueprint's class, given as a package name or a class path, only when it is a child of Base. */
 UClass* ClassAt(const FString& Path, UClass* Base)
 {
 	const bool bNative = Path.StartsWith(TEXT("/Script/"));
-	if (!bNative && (!FPackageName::IsValidLongPackageName(Path) || (!FindPackage(nullptr, *Path) && !FPackageName::DoesPackageExist(Path)))) return nullptr;
+	const FString Package = FPackageName::ObjectPathToPackageName(Path);
+	if (!bNative && (!FPackageName::IsValidLongPackageName(Package) || (!FindPackage(nullptr, *Package) && !FPackageName::DoesPackageExist(Package)))) return nullptr;
 	return ResolveClass(Path, Base);
 }
 
@@ -551,6 +554,22 @@ FString AttributeName(const FValueRef& Field)
 	return Attribute && Attribute->GetOwnerStruct() ? Attribute->GetOwnerStruct()->GetPathName() + TEXT(".") + Attribute->GetName() : FString();
 }
 
+FJson ReadRequirements(const FValueRef& Field)
+{
+	FJson Entry = MakeShared<FJsonObject>();
+	Entry->SetArrayField(TEXT("require"), TagValues(Field.Child(TEXT("RequireTags")).As<FGameplayTagContainer>()));
+	Entry->SetArrayField(TEXT("ignore"), TagValues(Field.Child(TEXT("IgnoreTags")).As<FGameplayTagContainer>()));
+	// These tools don't edit queries, but an effect with only a query is not unconditional.
+	const FGameplayTagQuery* Query = Field.Child(TEXT("TagQuery")).As<FGameplayTagQuery>();
+	if (Query && !Query->IsEmpty()) Entry->SetStringField(TEXT("query_text"), Query->GetDescription());
+	return Entry;
+}
+
+bool HasRequirements(const FJson& Entry)
+{
+	return Entry->HasField(TEXT("query_text")) || !Entry->GetArrayField(TEXT("require")).IsEmpty() || !Entry->GetArrayField(TEXT("ignore")).IsEmpty();
+}
+
 void ReadEffect(UObject* Effect, FJsonObject& Out)
 {
 	for (const FNamedSetting& Row : EffectEnumSettings) Out.SetStringField(Row.Setting, FValueRef(Effect, Row.Property).EnumName());
@@ -562,6 +581,9 @@ void ReadEffect(UObject* Effect, FJsonObject& Out)
 		Entry.SetStringField(TEXT("attribute"), AttributeName(Row.Child(TEXT("Attribute"))));
 		Entry.SetStringField(TEXT("operation"), Row.Child(TEXT("ModifierOp")).EnumName());
 		ReadMagnitude(Row.Child(TEXT("ModifierMagnitude")), TEXT("magnitude"), Entry);
+		const FJson Source = ReadRequirements(Row.Child(TEXT("SourceTags"))), Target = ReadRequirements(Row.Child(TEXT("TargetTags")));
+		if (HasRequirements(Source)) Entry.SetObjectField(TEXT("source_requirements"), Source);
+		if (HasRequirements(Target)) Entry.SetObjectField(TEXT("target_requirements"), Target);
 	}));
 	Out.SetArrayField(TEXT("cues"), ReadRows(FValueRef(Effect, TEXT("GameplayCues")), [](const FValueRef& Row, FJsonObject& Entry)
 	{
@@ -580,11 +602,7 @@ void ReadEffect(UObject* Effect, FJsonObject& Out)
 	}
 	for (const FTagSetting& Row : EffectRequirementSettings)
 	{
-		const FValueRef Field(FindEffectComponent(Effect, Row.Component), Row.Property);
-		FJson Entry = MakeShared<FJsonObject>();
-		Entry->SetArrayField(TEXT("require"), TagValues(Field.Child(TEXT("RequireTags")).As<FGameplayTagContainer>()));
-		Entry->SetArrayField(TEXT("ignore"), TagValues(Field.Child(TEXT("IgnoreTags")).As<FGameplayTagContainer>()));
-		Out.SetObjectField(Row.Setting, Entry);
+		Out.SetObjectField(Row.Setting, ReadRequirements(FValueRef(FindEffectComponent(Effect, Row.Component), Row.Property)));
 	}
 	FValues Components;
 	const FValueRef Field(Effect, TEXT("GEComponents"));
@@ -710,6 +728,14 @@ UBlueprint* MakeBlueprint(EKind Kind, UClass* Parent, UPackage* Package, const F
 	return Cast<UBlueprint>(Factory->FactoryCreateNew(Factory->GetSupportedClass(), Package, Name, Flags, nullptr, GWarn));
 }
 
+/** Frees the path of a package that was never announced as an asset. */
+void Discard(UPackage* Package)
+{
+	Package->SetDirtyFlag(false);
+	ForEachObjectWithPackage(Package, [](UObject* Object) { Object->ClearFlags(RF_Public | RF_Standalone); return true; });
+	Package->Rename(*MakeUniqueObjectName(nullptr, UPackage::StaticClass(), TEXT("/Temp/UEMCPDiscarded")).ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+}
+
 void Create(const FJson& Params, FJson& Out, EKind Kind)
 {
 	FString Path;
@@ -717,6 +743,11 @@ void Create(const FJson& Params, FJson& Out, EKind Kind)
 	if (FindPackage(nullptr, *Path) || FPackageName::DoesPackageExist(Path))
 	{
 		BuildErrorResponse(Out, TEXT("Destination package already exists"), TEXT("ASSET_ALREADY_EXISTS"));
+		return;
+	}
+	if (!FAssetToolsModule::GetModule().Get().AllPassWritableFolderFilter({FPackageName::GetLongPackagePath(Path)}))
+	{
+		BuildErrorResponse(Out, TEXT("This editor does not allow changes in the destination folder"), TEXT("READ_ONLY"));
 		return;
 	}
 	UClass* Parent = ResolveParent(Params, Kind);
@@ -737,17 +768,19 @@ void Create(const FJson& Params, FJson& Out, EKind Kind)
 	UBlueprint* Blueprint = MakeBlueprint(Kind, Parent, Package, *FPackageName::GetLongPackageAssetName(Path));
 	if (!Blueprint || !Blueprint->GeneratedClass)
 	{
+		Discard(Package);
 		BuildErrorResponse(Out, TEXT("Unreal could not create the Blueprint"), TEXT("CREATE_FAILED"));
+		return;
+	}
+	FPlan Plan;
+	if (!BuildPlan(Plan, Kind, Blueprint->GeneratedClass->GetDefaultObject(), Settings))
+	{
+		Discard(Package);
+		BuildErrorResponse(Out, Plan.Message + TEXT(". Nothing was created"), Plan.Code);
 		return;
 	}
 	FAssetRegistryModule::AssetCreated(Blueprint);
 	Package->MarkPackageDirty();
-	FPlan Plan;
-	if (!BuildPlan(Plan, Kind, Blueprint->GeneratedClass->GetDefaultObject(), Settings))
-	{
-		BuildErrorResponse(Out, FString::Printf(TEXT("%s was created without its settings: %s"), *Path, *Plan.Message), Plan.Code);
-		return;
-	}
 	ApplyPlan(Plan, Blueprint);
 	Reply(Out, Kind, Blueprint, true);
 }
