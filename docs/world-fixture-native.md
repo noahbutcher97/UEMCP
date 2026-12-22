@@ -27,7 +27,7 @@ Run only through the reviewed supervisor and existing native coordination contra
 
 - Exact `UEMCPWorldRun`, `UEMCPWorldStage` and `UEMCPWorldAttempt` arguments containing unique lower-case 32-hex IDs.
 - `UEMCPWorldPhase=author` or `UEMCPWorldPhase=reload`, plus `-NullRHI -NoSound -Unattended`.
-- A matching `Saved/UEMCPWorld/<run>/<phase>.authority.json` with schema `owned-world-authority-v1` and exact `run_id`, `stage_id`, `attempt_id`, `phase` and `project_dir` fields. The marker alone is insufficient launch authority.
+- A matching `Saved/UEMCPWorld/<run>/<phase>.authority.json` with schema `owned-world-authority-v1` and exact `run_id`, `stage_id`, `attempt_id`, `phase` and `project_dir` fields. `project_dir` ends in a slash, as Unreal's own project directory does. The marker alone is insufficient launch authority.
 - An independently attested physical non-reparse project/output path, source and compiled-plugin identities, process ownership, bounded execution, required report names and cleanup.
 
 Author requires its unique `/Game/__UEMCPWorld/<run>/L_PlacedActors` path and output/sidecar paths to be absent. Reload requires a new process, a distinct attempt ID, an unloaded package, the exact author receipt and immutable authored bytes. Both phases retain exclusive output creation and their existing ownership checks. The supervisor must reject missing cases, error events, labelled skips and empty reports rather than accepting an unrelated successful test.

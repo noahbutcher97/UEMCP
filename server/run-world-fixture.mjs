@@ -49,11 +49,13 @@ export async function runWorldFixture({ outputRoot, reportRoot, timeoutMs = 9000
   mkdirSync(reportRoot, { recursive: true });
   mkdirSync(saved, { recursive: true });
 
+  // Unreal's project directory ends in a slash, and FPaths::IsSamePath compares it.
+  const projectDir = `${host.replaceAll('\\', '/')}/`;
   async function step(label, phase, { authority = true, error = null } = {}) {
     const attempt = id();
     if (authority) {
       writeFileSync(join(saved, `${phase}.authority.json`), JSON.stringify({
-        schema: 'owned-world-authority-v1', run_id: run, stage_id: stage, attempt_id: attempt, phase, project_dir: host,
+        schema: 'owned-world-authority-v1', run_id: run, stage_id: stage, attempt_id: attempt, phase, project_dir: projectDir,
       }));
     }
     const runtime = prepareOwnedHostRuntime({ outputRoot });
