@@ -41,11 +41,14 @@ Forward `--target` / `--targets` / `--profile` if provided. Capture stdout.
 Parse the per-target verdict lines. Surface each target's status:
 - `SYNC` — no action needed
 - `NEEDS-SYNC` / `NEEDS-BUILD` / `NEEDS-DEPLOY` — continue to Step 2
+- `PROJECT-MISSING` (a warning line, not a verdict) — the listed project is not on disk and was not checked. The exit code covers only the checked targets
 - `MISSING` — note: target dir doesn't exist; cannot sync
 - `[EDITOR-LOCKED]` overlay — flag for hard-stop in Step 2
 - `[MCP]` overlay — note workspace drift but don't block
 
-If ALL targets are `SYNC` and no overlays: mark Step 1 ☑, print "All targets in sync; deploy cycle complete." Exit.
+If any project was `PROJECT-MISSING`: name it, and never report the profile as fully in sync. Continue with the other targets.
+
+If ALL targets are `SYNC`, with no overlays and no `PROJECT-MISSING`: mark Step 1 ☑, print "All targets in sync; deploy cycle complete." Exit.
 
 Otherwise: mark Step 1 ☑, continue to Step 2.
 

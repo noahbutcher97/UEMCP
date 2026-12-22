@@ -17,12 +17,12 @@ management:
   description: Always-loaded discovery and management tools
   tools:
     connection_info:
-      description: Show project attachment, targetAttachment metadata for alias/profile attaches, deploy freshness, editor/transport readiness, active layers, and enabled toolsets. Reports identityMismatch with both paths when the editor belongs to a different project; false also covers "not checked yet", so read readiness.editorIdentity to tell them apart.
+      description: Show project attachment, targetAttachment metadata for alias/profile attaches, deploy freshness, editor/transport readiness, active layers, and enabled toolsets. Reports identityMismatch with both paths when the editor belongs to a different project; false also covers "not checked yet", so read readiness.editorIdentity to tell them apart. Layer names are fixed labels; each layer's port and portSource (project or session) say where it really connects. transportWarning appears when the project's port settings changed after attachment; force_reconnect=true adopts them. server identifies the running build (version, commit, build digest); restartRequired means the files on disk changed after this process started.
       params:
         force_reconnect: { type: boolean, required: false, default: false }
 
     wait_for_editor:
-      description: "Wait, bounded, for the editor transport to become usable after launching the editor. Returns ready=false as a normal result when still initializing — call again to keep waiting. Short-circuits immediately when no editor is running or when the running editor belongs to a different project, since waiting cannot succeed in those cases."
+      description: "Wait, bounded, for the editor transport to become usable after launching the editor. Returns ready=false as a normal result when still initializing — call again to keep waiting. Short-circuits immediately when no editor is running or when the running editor belongs to a different project, since waiting cannot succeed in those cases. ready=true covers the listener only: next_step names the call live tools still need, or is null."
       params:
         timeout_ms: { type: number, required: false, default: 30000, description: "Per-call ceiling in ms; clamped to 1000-55000 to stay under MCP client timeouts" }
 
@@ -111,7 +111,6 @@ toolsets:
         aliases: ["available workload kinds", "headless physics measurement", "discover training"]
         params: {}
       start_evaluation_job:
-        strict_arguments: true
         mutates_job: true
         description: "Start or resume an installed project workload. List evaluation workloads for available kinds and typed inputs. Returns a durable job ID for polling after reconnect. The legacy flat saved config, map and seed arguments remain supported for spacing and PPO."
         aliases: ["headless evaluation", "run seeded evaluation", "start training"]
@@ -160,13 +159,13 @@ toolsets:
           asset_path: { type: string, required: true }
           kind: { type: string, enum: [rigvm, chooser], required: true }
       read_package_inspection:
-        strict_arguments: true
         description: Read saved RigVM graph nodes, pins and directed links or Chooser rows, bool and name filters, embedded and external tables directly from versioned editor packages. No prior export required. Reports package version, contributing source hashes, completeness and issues. For unsaved edits use get_rigvm_graph or get_chooser_table.
         aliases: ["raw Control Rig topology", "direct saved RigVM pin links", "Chooser rows without export", "first time saved package inspection"]
         params:
           asset_path: { type: string, required: true, description: "Exact /Game package name, without extension." }
           kind: { type: string, enum: [rigvm, chooser], required: true }
-          max_pins: { type: integer, required: false, description: "RigVM only. Pin limit from 1 to 4096." }
+          max_pins: { type: integer, required: false, description: "RigVM only. Pin limit from 1 to 4096. Past it the result is partial: truncated is true and graph_summaries counts every graph." }
+          graph_path: { type: string, required: false, description: "RigVM only. Read one graph, by a path from graph_summaries or graphs." }
       get_asset_info:
         description: Read .uasset header metadata (type, size, class, references). By default strips large blob tags (>1KB). Set verbose:true to return all tags.
         params:
@@ -174,7 +173,7 @@ toolsets:
           verbose:    { type: boolean, required: false, default: false, description: "When false, strips blob tags exceeding 1KB. When true, returns all tags." }
       query_asset_registry:
         aliases: ["list assets offline", "list saved package paths", "find saved assets in a folder"]
-        description: Bulk scan Content/ for assets matching class/path/tag filters. Returns up to `limit` results with objectClassName, tags, package name, export count. Supports pagination via offset/limit.
+        description: Bulk scan Content/ for assets matching class/path/tag filters. Returns up to `limit` results with objectClassName, tags, package name, export count, or only path and class with compact:true. Two limits are reported separately. scan_capped means the file scan stopped at max_scan, so matches may be missing; has_more means this page left out matches that were found, and next_offset continues it. truncated is true for either.
         params:
           class_name:  { type: string, required: false, description: "Exact match on primary object class (e.g., Blueprint, /Script/Engine.DataTable). Short names supported (e.g., DataTable for /Script/Engine.DataTable)." }
           path_prefix: { type: string, required: false, description: "/Game or /Game/... path to narrow the scan root (not a post-filter)" }
@@ -182,7 +181,12 @@ toolsets:
           tag_value:   { type: string, required: false, description: "When provided, tag_key must equal this value. Omit for presence-only check." }
           limit:       { type: number, required: false, description: "Max matches returned (default 200, cap 2000)" }
           offset:      { type: number, required: false, description: "Result offset for pagination (default 0). Use with limit to page through results." }
-          max_scan:    { type: number, required: false, description: "Max files walked (default 5000, cap 20000). Response sets truncated:true when hit." }
+          max_scan:    { type: number, required: false, description: "Max files walked (default 5000, cap 20000). A scan cut here sets scan_capped:true." }
+          max_bytes:   { type: number, required: false, description: "Approximate size limit for the returned rows (default 65536). The page ends early when it is reached; continue at next_offset." }
+          compact:     { type: boolean, required: false, default: false, description: "When true, return only path and objectClassName per match, without tags or counts. Size filters and sort_by size add sizeBytes." }
+          min_size_bytes: { type: number, required: false, description: "Keep only packages whose saved .uasset/.umap file is at least this many bytes" }
+          max_size_bytes: { type: number, required: false, description: "Keep only packages whose saved .uasset/.umap file is at most this many bytes" }
+          sort_by:     { type: string, enum: [path, size], required: false, default: path, description: "size returns the largest saved files first; path keeps folder scan order. Sorting covers only the files scanned, so check scan_capped." }
           verbose:     { type: boolean, required: false, default: false, description: "When false, strips blob tags exceeding 1KB. When true, returns all tags." }
       inspect_blueprint:
         description: Deep introspection of a .uasset (BP, UMG widget, AnimBP, DataAsset). Returns export table with resolved class/super/outer names, parent class, generated class. With include_defaults=true, also returns CDO UPROPERTY values (scalars, 10 engine structs, simple-element TArray/TSet; custom structs and complex containers marked unsupported). Use this for structural view + a convenience CDO dump in one call; use read_asset_properties when you need values on a non-CDO export or a filtered subset. NOTE - tags removed; use get_asset_info for asset-registry metadata. The old `verbose` param is no longer accepted (renamed to include_defaults with new semantics). Pointed query — not cached. For actual function-call arguments use inspect_blueprint_inputs with the graph name.
@@ -190,7 +194,7 @@ toolsets:
           asset_path:       { type: string, required: true, description: "/Game/... path (with or without .uasset extension) or project-relative Content/... path" }
           include_defaults: { type: boolean, required: false, default: false, description: "When true, include variable_defaults (decoded CDO UPROPERTYs) and an unsupported_defaults list." }
       list_level_actors:
-        description: Enumerate placed actors in a .umap with transforms (location, rotation, scale from the actor's root component). Filters to exports whose outerIndex resolves to PersistentLevel/Level. Paginated — use limit/offset to page through dense maps, or summarize_by_class for an overview before drilling down. For a single actor's deeper UPROPERTY values (damage stats, tags, refs), follow up with read_asset_properties on the actor's export. Pointed query — not cached.
+        description: Enumerate placed actors in a .umap with transforms (location, rotation, scale from the actor's root component). transform_status separates a root at its class default (class_default) from one that could not be read (unresolved, with transform_unresolved naming the reason); transform_relative_to marks an actor attached to another, whose saved transform is not in world space. Filters to exports whose outerIndex resolves to PersistentLevel/Level. Paginated — use limit/offset to page through dense maps, or summarize_by_class for an overview before drilling down. For a single actor's deeper UPROPERTY values (damage stats, tags, refs), follow up with read_asset_properties on the actor's export. Pointed query — not cached.
         params:
           asset_path:         { type: string, required: true, description: "/Game/... path to a .umap (with or without .umap extension)" }
           limit:              { type: number, required: false, description: "Max actors returned (default 100, cap 500)" }
@@ -201,7 +205,7 @@ toolsets:
         description: >-
           List export-table rows for a .uasset/.umap so callers can choose the
           correct export before calling read_asset_properties. Returns one-based
-          export_index, object/canonical names, class, outer, asset flag,
+          export_index, object/canonical names, class, outer, asset flag, object flags,
           serial size, pagination fields, and the same default_export selection
           shared by read_asset_properties. Call this when a package has multiple exports,
           duplicate export names, montage notify subobjects, AnimDataModel exports,
@@ -211,7 +215,6 @@ toolsets:
           limit:      { type: number, required: false, description: "Max exports returned (default 200, cap 2000)" }
           offset:     { type: number, required: false, description: "Result offset for pagination (default 0)" }
       list_asset_imports:
-        strict_arguments: true
         aliases: ["asset dependencies offline", "what does this asset reference", "import table", "package imports", "list dependencies without editor"]
         description: >-
           List a saved package's imports and the packages it depends on, read from
@@ -226,7 +229,6 @@ toolsets:
           limit:      { type: number, required: false, description: "Max import rows returned (default 200, cap 2000)" }
           offset:     { type: number, required: false, description: "Import row offset for pagination (default 0)" }
       find_asset_referencers:
-        strict_arguments: true
         aliases: ["who uses this asset offline", "reverse references", "unused assets", "nothing references", "safe to delete", "referencers without editor"]
         description: >-
           Find which saved packages in the project depend on a package, or on each
@@ -248,7 +250,7 @@ toolsets:
           max_scan:          { type: number, required: false, description: "Max packages read (default 100000, cap 500000). Reaching it sets scan_complete false." }
       read_asset_properties:
         description: >-
-          Read serialized UPROPERTY values from a selected .uasset/.umap export. The default is the Blueprint CDO or primary asset export; use export_index from list_asset_exports when names are duplicated. Supports common scalar, reference, gameplay-tag, engine-struct, array, set, scalar-key map, and field-path values. Unsupported layouts return explicit markers and reason codes rather than being skipped. property_names adds one status row per requested name. max_bytes bounds decoded payload and reports truncation. include_subobjects performs bounded same-package traversal with depth, row, and aggregate payload limits. Results prove serialized values only; absent fields do not prove inherited native or Blueprint defaults. Collision summaries appear only for serialized collision/profile/BodyInstance data.
+          Read serialized UPROPERTY values from a selected .uasset/.umap export. The default is the Blueprint CDO or primary asset export; use export_index from list_asset_exports when names are duplicated. Supports common scalar, reference, gameplay-tag, engine-struct, array, set, scalar-key map, and field-path values. Unsupported layouts return explicit markers and reason codes rather than being skipped. property_names adds one status row per requested name; unread means the export could not be read that far, which says nothing about the value. max_bytes bounds decoded payload and reports truncation. include_subobjects performs bounded same-package traversal with depth, row, and aggregate payload limits. structs_at_defaults names structs that save no field and so read as {}. Results prove serialized values only; absent fields do not prove inherited native or Blueprint defaults. Collision summaries appear only for serialized collision/profile/BodyInstance data.
         params:
           asset_path:         { type: string, required: true, description: "/Game/... path (with or without extension) or project-relative Content/... path" }
           export_name:        { type: string, required: false, description: "Target export objectName. Mutually exclusive with export_index; ambiguous when duplicate export names exist." }
@@ -260,29 +262,32 @@ toolsets:
           subobject_limit:    { type: number, required: false, default: 50, description: "Maximum subobject rows returned for include_subobjects (default 50, cap 200)." }
       find_blueprint_nodes:
         description: >-
-          Find K2Nodes in a Blueprint by class + member-reference match.
-          Covers 19 skeletal K2Node classes — 17 non-delegate (Event, CustomEvent,
-          FunctionEntry/Result, VariableGet/Set, CallFunction/CallParentFunction,
-          IfThenElse, ExecutionSequence, Switch{Enum,String,Integer}, DynamicCast,
-          MacroInstance, Self, Knot) plus 2 delegate-presence classes (AddDelegate,
-          AssignDelegate — class identity only, no payload). Answers find/grep
-          workflows like "which BPs call X", "what events does this BP handle",
-          "where is variable Y accessed". Does NOT trace exec chains — pin edges
-          live in the 3F sidecar (D48 S-A scope). Out-of-skeletal K2Node types
-          (PromotableOperator, CommutativeAssociativeBinaryOperator,
-          BreakStruct/MakeStruct, etc.) are counted in nodes_out_of_skeletal for
-          discoverability but not returned. Pointed query — not cached.
+          Find graph nodes in a Blueprint, Animation Blueprint or Widget Blueprint by
+          class and by the function, variable, event or cast target they refer to.
+          Returns every node class, including animation graph and state machine nodes,
+          with the graph that owns each node. The 19 skeletal K2Node classes (Event,
+          CustomEvent, FunctionEntry/Result, VariableGet/Set, CallFunction,
+          CallParentFunction, IfThenElse, ExecutionSequence, Switch, DynamicCast,
+          MacroInstance, Self, Knot, AddDelegate, AssignDelegate) have dedicated
+          reference readers. Other classes report the member reference they save, or
+          null, and are also counted in nodes_out_of_skeletal. A node_class with no
+          match returns node_classes_present. Node classes with no offline decoder are
+          counted in unsupported_nodes. Answers "which BPs call X", "what events does
+          this BP handle", "where is variable Y accessed". Use bp_show_node for one
+          node's settings, pins and links. Pointed query, not cached.
         params:
           asset_path:   { type: string, required: true, description: "/Game/... path to a Blueprint .uasset (with or without extension)" }
-          node_class:   { type: string, required: false, description: "Filter by K2Node class (e.g., K2Node_CallFunction). Omit for all skeletal types." }
+          node_class:   { type: string, required: false, description: "Filter by exact node class (e.g., K2Node_CallFunction, AnimGraphNode_Slot). Omit for all classes." }
+          graph_name:   { type: string, required: false, description: "Only nodes this graph owns. Name, or graph_path or export_index when several graphs share the name." }
           member_name:  { type: string, required: false, description: "Filter by FMemberReference.MemberName (function/variable/event name) — exact match." }
           target_class: { type: string, required: false, description: "Filter by FMemberReference.MemberParent class path (e.g., /Script/GameplayAbilities.GameplayAbility). Suffix match against target's packagePath also accepted." }
           limit:        { type: number, required: false, description: "Max nodes returned (default 100, cap 1000)." }
           offset:       { type: number, required: false, description: "Result offset for pagination (default 0)." }
       find_blueprint_nodes_bulk:
         description: >-
-          Corpus-wide scan for K2Nodes across all Blueprints under a
-          path_prefix. Returns aggregated per-BP match counts plus, when
+          Corpus-wide scan for graph nodes across all Blueprints under a
+          path_prefix, including Animation, Widget and other Blueprint subclasses
+          and the level Blueprints saved in maps. Returns aggregated per-BP match counts plus, when
           include_nodes=true, per-BP node details. Filters by node_class,
           member_name, target_class with identical semantics to the single-BP
           find_blueprint_nodes. Use for "which BPs call X", "which BPs
@@ -297,30 +302,28 @@ toolsets:
           the payload can be large (match_count × BPs) — narrow via filters
           or paginate. Single-BP variant: find_blueprint_nodes.
         params:
-          path_prefix:   { type: string,  required: true,  description: "/Game/... path prefix to scan (required). Must start with /Game/." }
+          path_prefix:   { type: string,  required: true,  description: "Folder to scan (required): /Game for the whole project, or /Game/..." }
           node_class:    { type: string,  required: false, description: "Filter: K2Node class (e.g., K2Node_CallFunction). Same classes as find_blueprint_nodes." }
           member_name:   { type: string,  required: false, description: "Filter: FMemberReference.MemberName exact match." }
           target_class:  { type: string,  required: false, description: "Filter: MemberParent class path — exact or suffix match, same as find_blueprint_nodes." }
           limit:         { type: number,  required: false, description: "Max BPs in response (default 50, cap 200). Applies post-filter to results[]." }
           offset:        { type: number,  required: false, description: "Bulk-level pagination offset over matched BPs (default 0)." }
-          max_scan:      { type: number,  required: false, description: "Max Blueprints processed (default 500, cap 5000). Walks the full path_prefix subtree, then caps at this many BPs. scan_truncated=true when the cap clips or the registry query overflows." }
+          max_scan:      { type: number,  required: false, description: "Max Blueprints and maps processed (default 500, cap 5000). Walks the full path_prefix subtree, then caps at this many BPs. scan_truncated=true when the cap clips or the registry query overflows." }
           include_nodes: { type: boolean, required: false, description: "When true, include per-BP nodes[] details. Default false returns counts only for compact output." }
       bp_list_graphs:
         description: >-
-          Enumerate top-level Blueprint graph exports (EventGraph,
-          UserConstructionScript, per-function graphs, macro graphs, delegate
-          signature graphs, and AnimBlueprint AnimGraph). Returns per-graph
-          records with name, inferred graph_type (including anim_graph),
-          node_count, comment_count, comment_ids[] (NodeGuid list of
-          UEdGraphNode_Comment nodes in that graph — empty array when the
-          graph has no comments), and export_index. Offline; no plugin, editor,
-          or sidecar required. Use this to orient before bp_find_in_graph or
-          bp_show_node. Surfaces comment NodeGuids so callers skip
-          inspect_blueprint entirely when locating comments. FA-β response
-          manifest (available_fields, not_available) clarifies coverage —
-          spatial/comment fields are first-class here.
+          Enumerate the graphs of a saved Blueprint: EventGraph, construction script,
+          function, macro and delegate signature graphs, and an AnimBlueprint's
+          AnimGraph and layers. Returns name, graph_type, node_count, comment_count,
+          comment_ids[] (NodeGuids of the graph's comments, empty when it has none)
+          and export_index. nested_graph_count reports graphs owned by nodes: state
+          machines, states, transition rules, blend stacks and collapsed graphs. Set
+          include_nested to list them with graph_path, the owner node and, for a
+          transition, the states it connects. Nested names repeat, so pass graph_path
+          or export_index as graph_name to the other graph tools. Offline.
         params:
           asset_path: { type: string, required: true, description: "/Game/... path to a Blueprint .uasset (with or without extension)" }
+          include_nested: { type: boolean, required: false, description: "Also list graphs owned by nodes, such as states and transition rules (default false)." }
       inspect_blueprint_inputs:
         aliases: ["actual arguments", "function inputs", "pin values", "saved and live pins", "Blueprint function graph"]
         description: >-
@@ -331,25 +334,25 @@ toolsets:
           only. Current function identity, implicit arguments, live split-pin flags and runtime execution are unverified.
         params:
           asset_path: { type: string, required: true, description: "Blueprint package /Game/... or supported saved asset path" }
-          graph_name: { type: string, required: true, description: "Exact name of the function graph or EventGraph" }
+          graph_name: { type: string, required: true, description: "Exact graph name, or graph_path or export_index for a nested graph. A repeated name returns ambiguous_graph with candidates." }
           member_name: { type: string, required: false, description: "Exact called Blueprint or native function member, e.g. SetActorScale3D" }
           pin: { type: string, required: false, description: "Exact input pin name. Omit for all inputs." }
           node_id: { type: string|integer, required: false, description: "Positive export index from the candidates if multiple calls match (number or numeric string)" }
           source: { type: string, required: false, default: compare, description: "compare returns saved and verified editor observations. saved reads only package bytes." }
       bp_find_in_graph:
         description: >-
-          Scope variant of find_blueprint_nodes — filter K2Nodes within a single
-          UEdGraph of a Blueprint. Validates graph_name against the BP's graph
-          set; returns match rows with graph_name echoed per row for
-          disambiguation. Node class and member filters share semantics with
-          find_blueprint_nodes. Use bp_list_graphs first to discover graph names.
+          Scope variant of find_blueprint_nodes: the nodes of one graph, of any
+          class, including animation graph, state machine, state and transition
+          graphs. An unknown or repeated graph name is refused with the choices.
+          Node class and member filters share semantics with find_blueprint_nodes.
+          Use bp_list_graphs first to discover graph names.
           Offline (no editor/plugin/sidecar). Spatial fields (position,
           comment, enabled_state) are first-class in match rows. Pass node_id
           (export index) to bp_show_node or node_guid to live show_pin_links.
         params:
           asset_path:   { type: string, required: true, description: "/Game/... path to a Blueprint .uasset" }
-          graph_name:   { type: string, required: true, description: "Graph objectName as returned by bp_list_graphs (e.g., EventGraph, UserConstructionScript, MyFunctionName)." }
-          node_class:   { type: string, required: false, description: "Filter by K2Node class (e.g., K2Node_CallFunction). Omit for all skeletal types." }
+          graph_name:   { type: string, required: true, description: "Graph name from bp_list_graphs (e.g., EventGraph, MyFunctionName), or graph_path or export_index for a nested graph." }
+          node_class:   { type: string, required: false, description: "Filter by exact node class (e.g., K2Node_CallFunction, AnimGraphNode_Slot). Omit for all classes." }
           member_name:  { type: string, required: false, description: "Filter by FMemberReference.MemberName — exact match." }
           target_class: { type: string, required: false, description: "Filter by FMemberReference.MemberParent — exact or suffix match." }
           limit:        { type: number, required: false, description: "Max nodes returned (default 100, cap 1000)." }
@@ -382,20 +385,22 @@ toolsets:
           asset_path: { type: string, required: true, description: "/Game/... path to a Blueprint .uasset" }
       bp_show_node:
         description: >-
-          Return the full export record for a single K2Node or comment node —
+          Return the full export record for a single graph node or comment —
           class, position (NodePosX/Y/Width/Height), enabled_state,
           NodeComment, NodeGuid, decoded UPROPERTYs, AND the pin block when
           available via S-B-base topology. pins[] entries carry pin_id,
-          name, direction (EGPD_Input/Output), pin_kind (exec|data by
-          name-convention classification), linked_to edge list, and pin
+          name, direction (EGPD_Input/Output), pin_kind (exec|data from the saved
+          pin category), linked_to edge list, and pin
           defaults when serialized: default_value, default_object,
           default_text_value, and autogenerated_default_value. Empty default
           channels are omitted; default_object is omitted rather than null
           when the pin has no object default. When
-          the node's NodeGuid resolves in the topology, response advertises
-          `pin_block` and `pin_defaults` in available_fields; otherwise
-          (non-graph-node, malformed pin-block, no NodeGuid) pins=[] with
-          pin_block and pin_defaults in not_available. For a graph node with
+          the pin block can't be read, pins=[] comes with pin_data_error naming the
+          reason, and pin_block and pin_defaults are in not_available. A link whose
+          target node can't be read is listed in the pin's unresolved_links.
+          Animation node settings are under properties.Node; node_settings
+          class_defaults means none were changed. node_guid uses the editor's digit
+          order, while properties.NodeGuid keeps the file's byte order. For a graph node with
           missing pin data under /Game, follow live_pin_lookup with an attached editor
           to inspect current pins and defaults without writing a sidecar. node_id accepts
           export_index (integer or numeric string) or full node objectName.
@@ -408,10 +413,8 @@ toolsets:
           Walk the outgoing exec chain from a starting node in a specific
           graph. BFS over exec-classified output pins, cycle-safe via
           visited-set, capped by max_depth. Returns an ordered chain of
-          visited nodes with the pin each was reached through. Exec
-          classification is name-convention (execute/then/else/completed/
-          castfailed/loopbody/then_N/Out N/Default) — PinCategory is not
-          captured in the current S-B-base parse. Use pin_name to narrow to
+          visited nodes with the pin each was reached through. Exec pins are
+          the ones saved with the exec pin category. Use pin_name to narrow to
           a specific exec pin (e.g., 'then' to follow just the truthy branch
           of an IfThenElse). Offline — uses Oracle-A-v2 topology. Missing
           graph returns `reason: "graph_not_found"`; missing node returns
@@ -422,8 +425,8 @@ toolsets:
           input edge.
         params:
           asset_path:    { type: string, required: true, description: "/Game/... path to a Blueprint .uasset" }
-          graph_name:    { type: string, required: true, description: "Graph name (EventGraph, ExecuteAbility, etc.) as returned by bp_list_graphs." }
-          start_node_id: { type: string, required: true, description: "NodeGuid (32 hex chars, no dashes). Accepts engine-format digits or historical file-order digits — pipe directly from bp_list_entry_points.entry_points[].node_guid or bp_show_node.node.node_guid without reformatting." }
+          graph_name:    { type: string, required: true, description: "Graph name from bp_list_graphs, or graph_path or export_index for a nested graph." }
+          start_node_id: { type: string|integer, required: true, description: "NodeGuid (32 hex chars, no dashes), or the node's export index or name in this graph. Accepts engine-format digits or historical file-order digits — pipe directly from bp_list_entry_points.entry_points[].node_guid or bp_show_node.node.node_guid without reformatting." }
           max_depth:     { type: number, required: false, description: "BFS depth cap (default 50, range 1-500). Chain entries at depth=max_depth are included; their outgoing links are not followed." }
           pin_name:      { type: string, required: false, description: "Restrict walk to a single exec pin name (e.g., 'then', 'else'). Omit to follow all exec outputs." }
       bp_trace_data:
@@ -433,22 +436,22 @@ toolsets:
           source pin to a sink pin on a downstream node. Data wires commonly
           have multiple consumers per source, so the output is edge-keyed
           rather than node-deduped. BFS cycle-safe; max_depth caps traversal
-          depth. Exec classification (to exclude exec pins) is name-convention
-          — see bp_trace_exec for the vocabulary. Offline. Missing graph
+          depth. Pins saved with the exec category are excluded. Offline. Missing graph
           returns `reason: "graph_not_found"`; missing node returns
           `reason: "node_not_found"`. start_node_id accepts either engine-format
           or historical file-order NodeGuid digits (see bp_trace_exec).
         params:
           asset_path:    { type: string, required: true, description: "/Game/... path to a Blueprint .uasset" }
-          graph_name:    { type: string, required: true, description: "Graph name as returned by bp_list_graphs." }
-          start_node_id: { type: string, required: true, description: "NodeGuid (32 hex chars, no dashes). Accepts engine-format digits or historical file-order digits — pipe directly from bp_list_entry_points / bp_find_in_graph / bp_show_node output without reformatting." }
+          graph_name:    { type: string, required: true, description: "Graph name from bp_list_graphs, or graph_path or export_index for a nested graph." }
+          start_node_id: { type: string|integer, required: true, description: "NodeGuid (32 hex chars, no dashes), or the node's export index or name in this graph. Accepts engine-format digits or historical file-order digits — pipe directly from bp_list_entry_points / bp_find_in_graph / bp_show_node output without reformatting." }
           max_depth:     { type: number, required: false, description: "BFS depth cap (default 50, range 1-500)." }
       bp_neighbors:
         description: >-
           Immediate-neighbor query. Returns edges adjacent to a target node
           in one or both directions. Each edge carries {node_guid, class_name,
           local_pin, local_pin_name, remote_pin, remote_pin_name, edge_kind}
-          where edge_kind is exec|data by name-convention classification.
+          where edge_kind is exec|data from the saved pin category. Links into
+          nodes that can't be read are in unresolved_links or unreadable_nodes.
           Self-loops preserved (appear only in outgoing when direction=both
           to avoid double-counting). Offline — uses Oracle-A-v2 topology.
           Use this for "what nodes connect to X" queries without walking a
@@ -457,8 +460,8 @@ toolsets:
           NodeGuid digits (see bp_trace_exec).
         params:
           asset_path: { type: string, required: true, description: "/Game/... path to a Blueprint .uasset" }
-          graph_name: { type: string, required: true, description: "Graph name as returned by bp_list_graphs." }
-          node_id:    { type: string, required: true, description: "Target NodeGuid (32 hex chars, no dashes). Accepts engine-format digits or historical file-order digits — pipe directly from bp_list_entry_points / bp_find_in_graph / bp_show_node output without reformatting." }
+          graph_name: { type: string, required: true, description: "Graph name from bp_list_graphs, or graph_path or export_index for a nested graph." }
+          node_id:    { type: string|integer, required: true, description: "Target NodeGuid (32 hex chars, no dashes), or the node's export index or name in this graph. Accepts engine-format digits or historical file-order digits — pipe directly from bp_list_entry_points / bp_find_in_graph / bp_show_node output without reformatting." }
           direction:  { type: string, required: false, description: "Edge direction: 'incoming' | 'outgoing' | 'both' (default 'both')." }
       list_data_sources:
         description: Aggregate CSV-backed data sources under Content/ — classifies DataTable vs StringTable CSVs
@@ -554,12 +557,10 @@ toolsets:
         saves_asset: false
         compiles_asset: false
         offline_fallback: false
-        description: Capture editor viewport to PNG file
+        description: Capture the editor viewport to a PNG file at the viewport's own size. For a chosen width and height use get_viewport_screenshot.
         note: Legacy — get_viewport_screenshot in visual-capture returns inline base64
         params:
-          filepath:     { type: string, required: true, description: "Output file path (.png appended if missing)" }
-          resolution_x: { type: number, required: false, description: "Screenshot width in pixels" }
-          resolution_y: { type: number, required: false, description: "Screenshot height in pixels" }
+          filepath:     { type: string, required: true, description: "Output file path inside the project; relative paths start at the project folder (.png appended if missing)" }
 
   blueprints-write:
     layer: tcp-55558
@@ -2162,7 +2163,7 @@ toolsets:
           width:         { type: number, required: false, default: 256 }
           height:        { type: number, required: false, default: 256 }
           return_base64: { type: boolean, required: false, default: true }
-          output_path:   { type: string, required: false }
+          output_path:   { type: string, required: false, description: "Also write the JPEG here. Must be inside the project; relative paths start at Saved/" }
       list_asset_editor_tabs:
         status: shipped
         availability_layer: tcp-55558

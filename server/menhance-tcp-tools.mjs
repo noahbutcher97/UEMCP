@@ -28,6 +28,13 @@ import { isPieSessionId, readPieOwnership } from './pie-ownership.mjs';
 // ── Wire-type map (populated by initMenhanceTools from tools.yaml) ──
 let MENHANCE_WIRE_MAP = {};
 
+// The first preview after an editor start compiles shaders and builds the
+// asset's render data on the game thread. A timeout at the 10 s default left
+// that render running, and the next call timed out behind it.
+const MENHANCE_TIMEOUT_OVERRIDES = {
+  get_asset_preview_render: 60_000,
+};
+
 /**
  * Build wire-type map for this M-enhance subset.
  * Reads wire_type fields from the relevant toolsets (blueprint-read +
@@ -901,6 +908,8 @@ export async function executeMenhanceTool(toolName, args, connectionManager, sen
 
   // Undo and edits made in the asset editor can change pin identities between identical reads.
   const skipCache = !def.isReadOp || toolName === 'get_rigvm_graph' || toolName === 'get_chooser_table' || toolName === 'get_data_asset_property' || toolName === 'get_physics_asset' ||
+    // A cached answer would claim a file that this call did not write.
+    (toolName === 'get_asset_preview_render' && validated.output_path) ||
     (toolName === 'get_anim_graph' && (validated.include_pin_topology || validated.include_actions)) ||
     (toolName === 'get_material_graph' && validated.representation === 'source');
 
@@ -919,7 +928,8 @@ export async function executeMenhanceTool(toolName, args, connectionManager, sen
   if (toolName === 'get_chooser_table') {
     return readLiveChooser(sendChooserTable ?? (params => connectionManager.send('tcp-55558', wireType, params, { skipCache: true })), validated);
   }
-  return connectionManager.send('tcp-55558', wireType, validated, { skipCache });
+  const timeoutMs = MENHANCE_TIMEOUT_OVERRIDES[toolName];
+  return connectionManager.send('tcp-55558', wireType, validated, { skipCache, ...(timeoutMs ? { timeoutMs } : {}) });
 }
 
 /** Export tool-def shape for server.mjs registration. */

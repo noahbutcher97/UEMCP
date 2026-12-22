@@ -88,7 +88,7 @@ export const PROJECT_ERROR_OUTPUT_SHAPE = {
 export const WAIT_FOR_EDITOR_OUTPUT_SHAPE = {
   ok: z.boolean(),
   ready: z.boolean(),
-  phase: z.enum(['no_editor_process', 'wrong_project', 'ready', 'identity_mismatch', 'initializing', 'transport_ready']),
+  phase: z.enum(['no_editor_process', 'wrong_project', 'ready', 'identity_mismatch', 'initializing', 'transport_ready', 'attachment_changed']),
   effective_timeout_ms: z.number().int().nonnegative(),
   elapsed_ms: z.number().nonnegative(),
   attempts: z.number().int().nonnegative(),
@@ -102,6 +102,11 @@ export const WAIT_FOR_EDITOR_OUTPUT_SHAPE = {
     message: z.string(),
   }).nullable(),
   hint: z.string(),
+  next_step: z.object({
+    tool: z.string(),
+    arguments: z.record(z.unknown()),
+    reason: z.string(),
+  }).nullable(),
   code: z.string().nullable().optional(),
   mismatch: z.object({
     attached_uproject: z.string(),
@@ -142,6 +147,22 @@ export const MANAGEMENT_OUTPUT_SHAPE = {
     ports: z.object({ tcpPortCustom: z.number().int(), rcPort: z.number().int() }),
     source: z.enum(['project', 'session', 'invalid']),
     configured: z.object({ tcp: z.number().nullable(), http: z.number().nullable() }).optional(),
+    error: z.string().optional(),
+  }).optional(),
+  server: z.object({
+    version: z.string().nullable(),
+    commit: z.string().nullable(),
+    build: z.string().nullable(),
+    startedAt: z.string(),
+    restartRequired: z.boolean(),
+    buildOnDisk: z.string().optional(),
+    message: z.string().optional(),
+  }).optional(),
+  transportWarning: z.object({
+    code: z.string(),
+    message: z.string(),
+    inUse: z.object({ tcpPortCustom: z.number().int(), rcPort: z.number().int() }),
+    configured: z.object({ tcpPortCustom: z.number().int(), rcPort: z.number().int() }).nullable(),
     error: z.string().optional(),
   }).optional(),
   editor: z.any().optional(),

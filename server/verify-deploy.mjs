@@ -68,6 +68,7 @@ import {
   markerSyncedAtMs,
 } from './sync-plugin-helper.mjs';
 import { hashPluginTree } from './plugin-content-hash.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(__filename), '..');
@@ -325,7 +326,7 @@ export function selectionErrorMessage(selection) {
  * ignores it; it exists so a human reading the JSON sees what text mode would
  * have printed to stderr.
  */
-export function buildJsonReport(targets, { profile = null, exitCode = 0, warnings = [] } = {}) {
+export function buildJsonReport(targets, { profile = null, exitCode = 0, warnings = [], missing = [] } = {}) {
   return {
     version: 1,
     profile: profile || null,
@@ -339,6 +340,7 @@ export function buildJsonReport(targets, { profile = null, exitCode = 0, warning
       editors: (t.matchedEditors || []).map((e) => e.pid),
       mcpPointsHere: !!t.mcpPointsHere,
     })),
+    missingProjects: missing,
     warnings,
     exitCode,
   };
@@ -658,7 +660,10 @@ Flags:
                              Consumed by .githooks/pre-push.
   --help                     show this message
 
-Exit: 0 all SYNC; 1 any non-SYNC; 2 config error.`);
+A listed project that is no longer on disk is reported as PROJECT-MISSING and
+does not change the result for the others.
+
+Exit: 0 every checked target SYNC; 1 any non-SYNC; 2 config error.`);
 }
 
 function resolveTargetSelection(flags) {
@@ -680,6 +685,10 @@ function printTargetSelectionHeader(selection) {
 function printTargetSelectionWarnings(selection) {
   for (const w of selection.warnings || []) {
     console.log(yellow('[WARN]') + ` ${w.message}`);
+  }
+  if (!targetSelectionIsUsable(selection)) return;
+  for (const project of missingProjects(selection)) {
+    console.log(yellow('[WARN]') + ` ${missingProjectWarning(project)}`);
   }
 }
 
@@ -712,8 +721,26 @@ function printTargetSelectionError(selection) {
   }
 }
 
-function targetSelectionIsUsable(selection) {
-  return selection.candidates.length > 0 && selection.invalidEntries.length === 0 && selection.status === 'valid';
+/**
+ * Registered projects that are no longer on disk. Nothing is deployed there,
+ * so they are reported on their own and don't stop the other targets from
+ * being checked. Every other invalid entry is still a config error.
+ */
+export function missingProjects(selection) {
+  return (selection.invalidEntries || [])
+    .filter((entry) => entry.reason === 'PATH_NOT_FOUND')
+    .map((entry) => ({ alias: entry.alias ?? null, uprojectPath: entry.entry, verdict: 'PROJECT-MISSING' }));
+}
+
+export function targetSelectionIsUsable(selection) {
+  return selection.candidates.length > 0
+    && ['valid', 'partially_invalid'].includes(selection.status)
+    && missingProjects(selection).length === (selection.invalidEntries || []).length;
+}
+
+function missingProjectWarning({ alias, uprojectPath }) {
+  return `PROJECT-MISSING: ${alias ? `${alias}: ` : ''}${uprojectPath} is not on disk and was not checked. `
+    + 'Remove it from the targets file, or select other targets with --profile <name>.';
 }
 
 // ─── Watch mode (Q3-C) ──────────────────────────────────────────────
@@ -725,6 +752,7 @@ function runWatchMode(flags) {
     printTargetSelectionError(selection);
     return 2;
   }
+  printTargetSelectionWarnings(selection);
   const targets = selection.candidates.map(candidate => candidate.uprojectPath);
   if (!existsSync(PLUGIN_SRC_DIR)) {
     console.error(red('[ERROR]') + ` Plugin source dir missing: ${PLUGIN_SRC_DIR}`);
@@ -886,11 +914,13 @@ function runJsonMode(flags) {
   // other thing text mode prints (printTargetSelectionWarnings) that --json
   // dropped; a JSON consumer deserves the same visibility.
   const selectionWarnings = (gathered.targetSelection.warnings || []).map((w) => w.message);
-  const warnings = [...selectionWarnings, ...markerWarnings];
+  const missing = missingProjects(gathered.targetSelection);
+  const warnings = [...selectionWarnings, ...missing.map(missingProjectWarning), ...markerWarnings];
   const report = buildJsonReport(gathered.results, {
     profile: gathered.targetSelection.profile?.name || null,
     exitCode,
     warnings,
+    missing,
   });
   console.log(JSON.stringify(report, null, 2));
   return exitCode;
@@ -954,7 +984,8 @@ function runTextMode(flags) {
     console.log(red(bold('VERDICT: NOT-SYNC')) + ` — ${results.filter((r) => r.verdict.verdict !== 'SYNC').length} of ${results.length} target(s) need attention.`);
     return 1;
   }
-  console.log(green(bold('VERDICT: ALL-SYNC')) + ` — ${results.length} target(s) match repo source.`);
+  const missingCount = missingProjects(targetSelection).length;
+  console.log(green(bold('VERDICT: ALL-SYNC')) + ` — ${results.length} target(s) match repo source.${missingCount > 0 ? ` ${missingCount} missing project(s) not checked.` : ''}`);
   return 0;
 }
 
@@ -1001,7 +1032,7 @@ function main() {
 // Entry-point detection: only run main() when executed directly, not when
 // imported by tests. main() returns a Promise in --watch mode (never
 // resolves; SIGINT terminates), and a number in normal mode.
-if (process.argv[1] && resolve(process.argv[1]) === resolve(__filename)) {
+if (isCliEntry(import.meta.url)) {
   const r = main();
   if (typeof r === 'number') process.exit(r);
   // In watch mode, we hold the event loop open via the FS watcher; nothing

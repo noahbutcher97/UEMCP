@@ -120,6 +120,13 @@ namespace UEMCP
 	FString DefaultCapturePath(const FString& Stem);
 
 	/**
+	 * Normalises a path (parent traversal collapsed) and requires it to lie under
+	 * FPaths::ProjectDir(). Every tool that writes a caller-named file uses this;
+	 * failure is reported as CAPTURE_PATH_OUTSIDE_PROJECT.
+	 */
+	bool ConfineOutputPathToProject(const FString& Candidate, FString& OutAbsolutePath, FString& OutError);
+
+	/**
 	 * Resolves a requested capture path to an absolute .png inside the project.
 	 * Empty: Saved/UEMCP/Captures/<DefaultStem>_<timestamp>.png. Relative: under
 	 * Saved/UEMCP/Captures/. Absolute: as given. The result is normalised and

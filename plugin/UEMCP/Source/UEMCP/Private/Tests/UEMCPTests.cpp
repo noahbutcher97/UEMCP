@@ -18,6 +18,7 @@
 #include "ActorLookupHelper.h"
 #include "PropertyHandlerRegistry.h"
 #include "MCPCommandRegistry.h"
+#include "UEMCPEditorIdentity.h"
 #include "UEMCPTestObject.h"
 
 // =====================================================================================
@@ -303,7 +304,8 @@ bool FUEMCPCommandRegistryDispatchTest::RunTest(const FString& Parameters)
 	const TSharedPtr<FJsonObject>& Result = PingResp->GetObjectField(TEXT("result"));
 	TestEqual(TEXT("pong"),    Result->GetStringField(TEXT("message")), FString(TEXT("pong")));
 	TestEqual(TEXT("server"),  Result->GetStringField(TEXT("server")),  FString(TEXT("uemcp")));
-	TestEqual(TEXT("port"),    static_cast<int32>(Result->GetNumberField(TEXT("port"))), 55558);
+	TestEqual(TEXT("port is the published listener port"), static_cast<int32>(Result->GetNumberField(TEXT("port"))),
+		GetDefault<UUEMCPEditorIdentity>()->Identity.TcpPort);
 	TestEqual(TEXT("version"), Result->GetStringField(TEXT("version")), FString(TEXT("0.1.0")));
 
 	// --- Ping with empty-but-present params (typical wire shape) ---

@@ -89,6 +89,9 @@ process.stdin.on("data", chunk => { input += chunk; }).on("end", () => {
         console.log("  " + (target.alias || target.uprojectPath) + ": " + target.verdict + " - " + target.reason);
       }
     }
+    for (const project of report.missingProjects || []) {
+      console.log("  " + (project.alias || project.uprojectPath) + ": not on disk, not checked");
+    }
   } catch {
     process.exitCode = 2;
   }
@@ -133,7 +136,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         if ! stale="$(printf '%s' "$gate_json" | node -e "$deploy_parser" 2>/dev/null)"; then
           echo "Warning: local deployment status unavailable (verify-deploy exit $gate_rc, profile ${gate_profile:-default}). Continuing push." >&2
         elif [[ -n "$stale" ]]; then
-          echo "Warning: stale local plugin deployments (profile ${gate_profile:-default}). Continuing push." >&2
+          echo "Warning: stale or unchecked local plugin deployments (profile ${gate_profile:-default}). Continuing push." >&2
           printf '%s\n' "$stale" >&2
         fi
       fi

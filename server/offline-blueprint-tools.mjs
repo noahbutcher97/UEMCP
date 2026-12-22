@@ -9,6 +9,8 @@ import {
   resolvePackageIndex,
   guidBytesToOracleHex,
   readExportProperties,
+  isGraphNodeExportClass,
+  pinBlockFailure,
   pinBlockLayoutForPackage,
   parsePinBlock,
   propertyTagLayoutForPackage,
@@ -21,20 +23,27 @@ import {
   parseAssetForPropertyRead,
   withAssetExistenceCheck,
 } from './offline-core.mjs';
-import { queryAssetRegistry } from './offline-asset-tools.mjs';
+import { queryAssetRegistry, streamFailure } from './offline-asset-tools.mjs';
+import {
+  indexBlueprintGraphs,
+  selectGraph,
+  requireGraph,
+  describeNestedGraph,
+  ambiguousGraphDetails,
+  availableGraphs,
+  unsupportedNodes,
+} from './offline-blueprint-graphs.mjs';
 
 /**
- * find_blueprint_nodes — Agent 10.5 Tier 4 (D48 S-A skeletal surface).
+ * find_blueprint_nodes: every graph node in a Blueprint, with the member each
+ * one refers to, filtered by class, member, target or graph.
  *
- * Walk K2Node exports in a Blueprint, extract semantic references from each
- * node's tagged-property stream, and apply class/member/target filters.
- * Covers 19 skeletal K2Node classes (17 non-delegate + 2 delegate-presence).
- * Does NOT trace exec chains — pin edges aren't parseable from offline bytes
- * and live in the 3F sidecar.
+ * Any node class is returned. The classes below are the ones whose reference
+ * has a dedicated reader; other nodes report the member reference they save,
+ * if any, and are also counted in nodes_out_of_skeletal.
  *
- * Semantic field extraction reuses the tier-3 tagged-property fallback —
- * FMemberReference / FGraphReference / FUserPinInfo all decode through
- * readExportProperties without special handler registration.
+ * Reference extraction reuses the tagged-property fallback: FMemberReference,
+ * FGraphReference and FUserPinInfo all decode through readExportProperties.
  */
 const SKELETAL_K2NODE_CLASSES = new Set([
   // Entry / event
@@ -121,68 +130,96 @@ function extractNodeSemantics(nodeClass, props) {
       const ref = mr('MacroGraphReference');
       if (ref) {
         out.macro_path = resolveObjectName(ref.MacroGraph);
-        out.graph_name = ref.GraphName ?? null;
+        if (ref.GraphName) out.extras = { macro_graph_name: ref.GraphName };
       }
       break;
     }
-    // K2Node_IfThenElse, ExecutionSequence, SwitchString, SwitchInteger,
-    // Self, Knot, AddDelegate, AssignDelegate: class identity only.
-    default:
+    // Control-flow, literal and passthrough classes save no reference. Every
+    // other class reports whichever member reference it saves.
+    default: {
+      const ref = mr('FunctionReference') ?? mr('VariableReference') ?? mr('DelegateReference') ?? mr('EventReference');
+      if (ref) {
+        out.member_name = ref.MemberName ?? null;
+        out.target_class = resolveObjectName(ref.MemberParent);
+        if (ref.bSelfContext === true) out.extras = { self_context: true };
+      }
+      const action = resolveObjectName(props?.InputAction);
+      if (action) out.extras = { ...(out.extras ?? {}), input_action: action };
       break;
+    }
   }
   return out;
 }
 
+/** Whether a node passes the class, member and target filters shared by the search verbs. */
+function matchesNodeFilter(className, semantics, { node_class: nodeClass, member_name: member, target_class: target }) {
+  if (nodeClass && className !== nodeClass) return false;
+  if (member && semantics.member_name !== member) return false;
+  if (!target) return true;
+  const actual = semantics.target_class;
+  return Boolean(actual) && (actual === target || actual.endsWith(target));
+}
+
+/** Node classes that do exist, for a node_class filter that matched none. */
+function missingClassNote(nodeClass, counts) {
+  if (!nodeClass || counts.has(nodeClass)) return {};
+  return {
+    node_class_not_present: nodeClass,
+    node_classes_present: [...counts].map(([node_class, count]) => ({ node_class, count }))
+      .sort((a, b) => b.count - a.count || a.node_class.localeCompare(b.node_class)),
+  };
+}
+
+function countClass(counts, className, amount = 1) {
+  counts.set(className, (counts.get(className) ?? 0) + amount);
+}
+
 export async function findBlueprintNodes(projectRoot, params) {
+  return queryBlueprintNodes(projectRoot, params, Math.max(1, Math.min(params.limit ?? 100, 1000)));
+}
+
+/** The query itself, with the page size the caller decided on. */
+async function queryBlueprintNodes(projectRoot, params, limit) {
   const assetPath = params.asset_path;
-  const filterClass = params.node_class || null;
-  const filterMember = params.member_name || null;
-  const filterTarget = params.target_class || null;
-  const limit = Math.max(1, Math.min(params.limit ?? 100, 1000));
   const offset = Math.max(0, params.offset ?? 0);
 
   const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
-  const { diskPath, buf, names, exports, imports } = ctx;
+  const { diskPath, exports, imports } = ctx;
   const header = await parseAssetHeader(projectRoot, assetPath);
   const primary = header.data.assetRegistry.objects[0] || null;
+  const { graphs } = indexBlueprintGraphs(ctx);
+  const graphByIndex = new Map(graphs.map(g => [g.export_index, g]));
+  const only = params.graph_name ? requireGraph(ctx, graphs, params.graph_name) : null;
 
   const matched = [];
   let totalSkeletal = 0;
   const nonSkeletalCounts = new Map();
+  const classCounts = new Map();
+  const unsupported = new Map();
+  for (const g of only ? [only] : graphs) {
+    for (const row of unsupportedNodes(g)) countClass(unsupported, row.node_class, row.count);
+  }
 
   for (let i = 0; i < exports.length; i++) {
     const e = exports[i];
+    if (only && e.outerIndex !== only.export_index) continue;
     const cls = resolvePackageIndex(e.classIndex, exports, imports, 'objectName');
-    if (!cls) continue;
-    if (!cls.startsWith('K2Node_')) continue;
-    if (!SKELETAL_K2NODE_CLASSES.has(cls)) {
-      nonSkeletalCounts.set(cls, (nonSkeletalCounts.get(cls) ?? 0) + 1);
-      continue;
-    }
-    totalSkeletal += 1;
-    if (filterClass && cls !== filterClass) continue;
+    if (!isGraphNodeExportClass(cls) || cls === 'EdGraphNode_Comment') continue;
+    countClass(classCounts, cls);
+    if (SKELETAL_K2NODE_CLASSES.has(cls)) totalSkeletal += 1;
+    else countClass(nonSkeletalCounts, cls);
+    if (params.node_class && cls !== params.node_class) continue;
 
-    // Parse the node's tagged properties to extract FMemberReference / etc.
-    let nodeProps;
-    try {
-      nodeProps = readExportProperties(buf, e, names, ctx);
-    } catch {
-      nodeProps = { properties: {} };
-    }
-    const semantics = extractNodeSemantics(cls, nodeProps.properties);
-
-    if (filterMember && semantics.member_name !== filterMember) continue;
-    if (filterTarget) {
-      const t = semantics.target_class;
-      if (!t || (t !== filterTarget && !t.endsWith(filterTarget))) continue;
-    }
-
+    const semantics = extractNodeSemantics(cls, parseNodeShape(ctx, e, i + 1).rawProps);
+    if (!matchesNodeFilter(cls, semantics, params)) continue;
+    const graph = graphByIndex.get(e.outerIndex);
     matched.push({
       node_class: cls,
       member_name: semantics.member_name ?? null,
       target_class: semantics.target_class ?? null,
       macro_path: semantics.macro_path ?? null,
-      graph_name: semantics.graph_name ?? null,
+      graph_name: graph?.name ?? null,
+      ...(graph?.nested ? { graph_path: graph.graph_path } : {}),
       export_index: i + 1,
       node_name: e.objectName,
       extras: semantics.extras,
@@ -208,6 +245,8 @@ export async function findBlueprintNodes(projectRoot, params) {
     truncated,
     nodes: page,
     nodes_out_of_skeletal: nodesOutOfSkeletal,
+    ...missingClassNote(params.node_class, classCounts),
+    ...(unsupported.size ? { unsupported_nodes: [...unsupported].map(([node_class, count]) => ({ node_class, count })) } : {}),
   };
 }
 
@@ -235,8 +274,8 @@ export async function findBlueprintNodes(projectRoot, params) {
 export async function findBlueprintNodesBulk(projectRoot, params) {
   const pathPrefix = params.path_prefix;
   if (!pathPrefix) throw new Error('Missing required parameter: path_prefix');
-  if (!pathPrefix.startsWith('/Game/')) {
-    throw new Error(`path_prefix must start with /Game/ (got: ${pathPrefix})`);
+  if (pathPrefix !== '/Game' && !pathPrefix.startsWith('/Game/')) {
+    throw new Error(`path_prefix must be /Game or start with /Game/ (got: ${pathPrefix})`);
   }
 
   const filter = {
@@ -254,12 +293,16 @@ export async function findBlueprintNodesBulk(projectRoot, params) {
   // trees commonly contain 10-40x more non-BP assets than BPs, so capping
   // the file-walk would silently truncate to a tiny BP count on large
   // projects. Instead: walk wide, cap narrow at the BP level.
+  // Animation, Widget and other Blueprint subclasses hold the same graph nodes,
+  // so the class test covers the family rather than Blueprint alone. A World
+  // package holds its level Blueprint.
   const registry = await queryAssetRegistry(projectRoot, {
-    class_name: 'Blueprint',
     path_prefix: pathPrefix,
+    compact: true,
     limit: 2000,
     max_scan: 20000,
-  });
+    max_bytes: Infinity,
+  }, { matchesClass: cls => /\.(\w*Blueprint|World)$/.test(cls ?? '') });
 
   const allBpPaths = registry.results.map(r => r.path);
   const bpPaths = allBpPaths.slice(0, maxScan);
@@ -270,21 +313,19 @@ export async function findBlueprintNodesBulk(projectRoot, params) {
   const scanTruncated = registry.truncated || allBpPaths.length > maxScan;
 
   const perBp = [];
-  const errors = [];
+  const errors = [...(registry.errors ?? [])];
 
   for (const bpPath of bpPaths) {
     try {
-      // Invoke the single-BP handler with a high internal limit so we
-      // capture all matches (we aggregate the count, then page at bulk
-      // level). 10000 comfortably exceeds any real BP's skeletal count.
-      const single = await findBlueprintNodes(projectRoot, {
+      // Every match of this Blueprint: paging happens over Blueprints, so a
+      // per-Blueprint cap would drop node rows without saying so.
+      const single = await queryBlueprintNodes(projectRoot, {
         asset_path: bpPath,
         node_class: filter.node_class,
         member_name: filter.member_name,
         target_class: filter.target_class,
-        limit: 10000,
         offset: 0,
-      });
+      }, Infinity);
       if (single.total_matched === 0) continue;
 
       const row = { path: bpPath, match_count: single.total_matched };
@@ -387,100 +428,6 @@ function resolveNodeExportIndex(exports, rawId) {
     throw new Error(`Ambiguous node name "${rawId}". Use the numeric export index for the intended node: ${candidates.join(', ')}`);
   }
   return matches[0] ?? null;
-}
-
-/**
- * Classify an EdGraph by its objectName. Heuristic — UE doesn't serialize
- * a type enum on UEdGraph; graph membership on the UBlueprint (UbergraphPages,
- * FunctionGraphs, etc.) is the canonical signal. We rely on naming conventions
- * instead of parsing the UBlueprint's TArray<ObjectProperty> refs to keep the
- * v1 surface simple; `unknown` is the fallback when no heuristic matches.
- */
-function classifyGraph(name, className = 'EdGraph') {
-  if (className === 'AnimationGraph') return 'anim_graph';
-  if (name === 'EventGraph' || name.startsWith('Ubergraph')) return 'ubergraph';
-  if (name === 'UserConstructionScript' || name === 'ConstructionScript') return 'construction_script';
-  if (name.endsWith('_DelegateSignature')) return 'delegate_signature';
-  if (name.startsWith('Macro_') || name.endsWith('_Macro')) return 'macro';
-  if (name === 'Timeline' || name.endsWith('_Timeline')) return 'timeline';
-  return 'function';
-}
-
-const BLUEPRINT_ASSET_EXPORT_CLASSES = new Set([
-  'Blueprint',
-  'AnimBlueprint',
-  'WidgetBlueprint',
-]);
-
-const TOP_LEVEL_BLUEPRINT_GRAPH_CLASSES = new Set([
-  'EdGraph',
-  'AnimationGraph',
-]);
-
-/**
- * Walk the export table and bucket graph-node exports by their containing
- * top-level graph. Returns { graphs, nodesByGraph, commentsByGraph }
- * keyed by the graph's 1-based FPackageIndex. `ubpIndex` is the UBlueprint's
- * export index — graphs whose outerIndex resolves to it are considered
- * belonging to this BP.
- */
-function indexBlueprintGraphs(ctx) {
-  const { exports, imports } = ctx;
-
-  // Find the UBlueprint-family export. AnimBlueprint assets serialize their
-  // top-level AnimGraph as class AnimationGraph under the AnimBlueprint export,
-  // not as a plain EdGraph.
-  const ubpIdx = exports.findIndex(e =>
-    BLUEPRINT_ASSET_EXPORT_CLASSES.has(resolvePackageIndex(e.classIndex, exports, imports, 'objectName')));
-  const ubpPackageIndex = ubpIdx >= 0 ? ubpIdx + 1 : null;
-
-  // Build the top-level graph set. Nested animation state/transition graphs
-  // are deliberately left for the deeper AnimGraph readback surface.
-  const graphByPackageIndex = new Map();
-  const graphs = [];
-  for (let i = 0; i < exports.length; i++) {
-    const e = exports[i];
-    const cls = resolvePackageIndex(e.classIndex, exports, imports, 'objectName');
-    if (!TOP_LEVEL_BLUEPRINT_GRAPH_CLASSES.has(cls)) continue;
-    if (ubpPackageIndex !== null && e.outerIndex !== ubpPackageIndex) continue;
-    const graphPi = i + 1;
-    const rec = {
-      name: e.objectName,
-      graph_type: classifyGraph(e.objectName, cls),
-      export_index: graphPi,
-      node_count: 0,
-      comment_count: 0,
-      _nodes: [],
-      _comments: [],
-    };
-    graphByPackageIndex.set(graphPi, rec);
-    graphs.push(rec);
-  }
-
-  // Bucket graph-node exports under their outer graph. AnimGraphNode_* counts
-  // make bp_list_graphs honest for AnimBlueprints; deeper semantic decoding
-  // remains D188 scope.
-  for (let i = 0; i < exports.length; i++) {
-    const e = exports[i];
-    const cls = resolvePackageIndex(e.classIndex, exports, imports, 'objectName');
-    if (!cls) continue;
-    const isK2Node = cls.startsWith('K2Node_');
-    const isAnimGraphNode = cls.startsWith('AnimGraphNode_');
-    const isComment = cls === 'EdGraphNode_Comment';
-    if (!isK2Node && !isAnimGraphNode && !isComment) continue;
-    const rec = graphByPackageIndex.get(e.outerIndex);
-    if (!rec) continue;
-    const row = { export_index: i + 1, export: e, className: cls };
-    if (isComment) {
-      rec._comments.push(row);
-      rec.comment_count += 1;
-    } else {
-      rec._nodes.push(row);
-      rec.node_count += 1;
-    }
-  }
-
-  return { graphs, ubpPackageIndex };
 }
 
 /**
@@ -587,6 +534,7 @@ async function bpListGraphs(projectRoot, params) {
   const { graphs } = indexBlueprintGraphs(ctx);
 
   const graphRows = graphs
+    .filter(g => params.include_nested || !g.nested)
     .map(g => {
       // EN-8: per-graph comment_ids[] enumerates UEdGraphNode_Comment node_guids
       // (serialized class name is 'EdGraphNode_Comment' — no U prefix). Callers
@@ -604,10 +552,14 @@ async function bpListGraphs(projectRoot, params) {
         comment_count: g.comment_count,
         comment_ids,
         export_index: g.export_index,
+        ...(g.nested ? { nested: true, ...describeNestedGraph(ctx, g) } : {}),
+        ...(g._unsupported.size ? { unsupported_nodes: unsupportedNodes(g) } : {}),
       };
     })
     .sort((a, b) => {
       // Deterministic ordering: type bucket then name.
+      if (Boolean(a.nested) !== Boolean(b.nested)) return a.nested ? 1 : -1;
+      if (a.nested) return a.graph_path.localeCompare(b.graph_path);
       const typeOrder = ['ubergraph', 'construction_script', 'function', 'macro', 'delegate_signature', 'timeline', 'unknown'];
       const ai = typeOrder.indexOf(a.graph_type);
       const bi = typeOrder.indexOf(b.graph_type);
@@ -615,11 +567,15 @@ async function bpListGraphs(projectRoot, params) {
       return a.name.localeCompare(b.name);
     });
 
+  const nestedCount = graphs.filter(g => g.nested).length;
   return {
     asset_path: assetPath,
     diskPath: diskPath.replace(/\\/g, '/'),
     graph_count: graphRows.length,
     graphs: graphRows,
+    ...(nestedCount ? { nested_graph_count: nestedCount } : {}),
+    ...(nestedCount && !params.include_nested
+      ? { nested_graphs_hint: 'Set include_nested=true to list state, transition, collapsed and other nested graphs.' } : {}),
     ...faBetaManifest([]),
   };
 }
@@ -635,7 +591,7 @@ function parseNodeShape(ctx, exportEntry, exportIndex) {
   try {
     parsed = readExportProperties(buf, exportEntry, names, ctx);
   } catch {
-    parsed = { properties: {} };
+    parsed = { properties: {}, unsupported: [{ name: '__stream__', reason: 'export_unreadable' }] };
   }
   const props = parsed.properties;
   const className = resolvePackageIndex(exportEntry.classIndex, ctx.exports, ctx.imports, 'objectName');
@@ -647,7 +603,7 @@ function parseNodeShape(ctx, exportEntry, exportIndex) {
     ...extractSpatial(props),
   };
   if (className === 'EdGraphNode_Comment') Object.assign(row, extractCommentExtras(props));
-  return { row, rawProps: props };
+  return { row, rawProps: props, unsupported: parsed.unsupported, failure: streamFailure(parsed) };
 }
 
 /**
@@ -657,32 +613,22 @@ async function bpFindInGraph(projectRoot, params) {
   const assetPath = params.asset_path;
   const graphName = params.graph_name;
   if (!graphName) throw new Error('Missing required parameter: graph_name');
-  const filterClass = params.node_class || null;
-  const filterMember = params.member_name || null;
-  const filterTarget = params.target_class || null;
   const limit = Math.max(1, Math.min(params.limit ?? 100, 1000));
   const offset = Math.max(0, params.offset ?? 0);
 
   const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
   const { diskPath } = ctx;
   const { graphs } = indexBlueprintGraphs(ctx);
-  const graph = graphs.find(g => g.name === graphName);
-  if (!graph) {
-    throw new Error(`Graph not found: ${graphName}. Available: ${graphs.map(g => g.name).join(', ')}`);
-  }
+  const graph = requireGraph(ctx, graphs, graphName);
 
   const matched = [];
+  const classCounts = new Map();
   for (const row of graph._nodes) {
     const cls = row.className;
-    if (!SKELETAL_K2NODE_CLASSES.has(cls)) continue;
-    if (filterClass && cls !== filterClass) continue;
+    countClass(classCounts, cls);
     const shape = parseNodeShape(ctx, row.export, row.export_index);
     const semantics = extractNodeSemantics(cls, shape.rawProps);
-    if (filterMember && semantics.member_name !== filterMember) continue;
-    if (filterTarget) {
-      const t = semantics.target_class;
-      if (!t || (t !== filterTarget && !t.endsWith(filterTarget))) continue;
-    }
+    if (!matchesNodeFilter(cls, semantics, params)) continue;
     matched.push({
       ...shape.row,
       node_class: cls,
@@ -707,9 +653,12 @@ async function bpFindInGraph(projectRoot, params) {
     limit,
     truncated: offset + limit < matched.length,
     nodes: page,
+    ...(graph.nested ? { nested_graph: describeNestedGraph(ctx, graph) } : {}),
+    ...missingClassNote(params.node_class, classCounts),
+    ...(graph._unsupported.size ? { unsupported_nodes: unsupportedNodes(graph) } : {}),
     ...(calls.length === 1 && page.length === matched.length
-      ? { input_inspection: inputInspectionHint(assetPath, graph.name, calls[0].node_id) } : {}),
-    ...faBetaManifest([]),
+      ? { input_inspection: inputInspectionHint(assetPath, graphRefFor(graph), calls[0].node_id) } : {}),
+    ...faBetaManifest(graph._unsupported.size ? ['unsupported_nodes'] : []),
   });
 }
 
@@ -747,7 +696,7 @@ async function bpSubgraphInComment(projectRoot, params) {
     if (i + 1 === commentExportIndex) continue;
     const cls = resolvePackageIndex(e.classIndex, exports, imports, 'objectName');
     if (!cls) continue;
-    if (!cls.startsWith('K2Node_') && cls !== 'EdGraphNode_Comment') continue;
+    if (!isGraphNodeExportClass(cls)) continue;
     const shape = parseNodeShape(ctx, e, i + 1);
     siblings.push(shape.row);
   }
@@ -784,24 +733,19 @@ async function bpListEntryPoints(projectRoot, params) {
   const { diskPath, exports, imports } = ctx;
   const { graphs } = indexBlueprintGraphs(ctx);
 
-  // Map graph package-index → graph name for echoing per entry.
-  const graphNameByPi = new Map();
-  for (const g of graphs) graphNameByPi.set(g.export_index, g.name);
+  const graphByIndex = new Map(graphs.map(g => [g.export_index, g]));
 
-  // Build a quick lookup: (graph_name, node_guid) → has_incoming_exec_link?
-  // Key by the (graph, guid) tuple per D70 — NodeGuids are NOT unique across
-  // sibling graphs in one BP.
+  // NodeGuids are NOT unique across sibling graphs in one Blueprint (D70), so
+  // the lookup key is the owning graph export and the guid.
   const topology = extractBPEdgeTopologyFromCtx(ctx, assetPath);
-  const incomingExecByGraphGuid = new Map();
-  for (const [gName, gEntry] of Object.entries(topology.graphs ?? {})) {
-    for (const [srcGuid, srcNode] of Object.entries(gEntry.nodes)) {
-      for (const pin of Object.values(srcNode.pins)) {
-        if (pin.direction !== 'EGPD_Output') continue;
-        if (!isExecPin(pin)) continue;
-        for (const link of pin.linked_to) {
-          incomingExecByGraphGuid.set(`${gName}|${link.node_guid}`, true);
-          void srcGuid;
-        }
+  const incomingExec = new Set();
+  const unreadableNodes = [];
+  for (const entry of Object.values(topology.graphs)) {
+    unreadableNodes.push(...entry.unreadable_nodes);
+    for (const node of Object.values(entry.nodes)) {
+      for (const pin of Object.values(node.pins)) {
+        if (pin.direction !== 'EGPD_Output' || !isExecPin(pin)) continue;
+        for (const link of pin.linked_to) incomingExec.add(`${entry.export_index}|${link.node_guid}`);
       }
     }
   }
@@ -813,17 +757,18 @@ async function bpListEntryPoints(projectRoot, params) {
     if (!cls || !ENTRY_POINT_CLASSES.has(cls)) continue;
     const shape = parseNodeShape(ctx, e, i + 1);
     const semantics = extractNodeSemantics(cls, shape.rawProps);
-    const gName = graphNameByPi.get(e.outerIndex) ?? null;
-    const oracleGuid = shape.row.node_guid ?? null;
-    const hasNoExecIn = gName !== null && oracleGuid !== null
-      ? !incomingExecByGraphGuid.has(`${gName}|${oracleGuid}`)
+    const graph = graphByIndex.get(e.outerIndex);
+    const nodeGuid = shape.row.node_guid ?? null;
+    const hasNoExecIn = graph && nodeGuid !== null
+      ? !incomingExec.has(`${graph.export_index}|${nodeGuid}`)
       : null;
     entries.push({
       ...shape.row,
       node_class: cls,
       member_name: semantics.member_name ?? null,
       target_class: semantics.target_class ?? null,
-      graph_name: gName,
+      graph_name: graph?.name ?? null,
+      ...(graph?.nested ? { graph_path: graph.graph_path } : {}),
       has_no_exec_in: hasNoExecIn,
     });
   }
@@ -833,8 +778,14 @@ async function bpListEntryPoints(projectRoot, params) {
     diskPath: diskPath.replace(/\\/g, '/'),
     entry_point_count: entries.length,
     entry_points: entries,
+    ...(unreadableNodes.length ? { unreadable_nodes: unreadableNodes } : {}),
     ...faBetaManifest([], ['exec_connectivity']),
   });
+}
+
+/** The graph_name value that reaches this graph again, whatever its name repeats. */
+function graphRefFor(graph) {
+  return graph.nested ? graph.graph_path : graph.name;
 }
 
 function inputInspectionHint(asset_path, graph_name, node_id) {
@@ -853,11 +804,15 @@ function gamePackageName(projectRoot, diskPath) {
 // include unresolved targets, whose presence still overrides the stored default.
 async function inspectSavedCallInputs(projectRoot, { asset_path, graph_name, member_name, node_id, pin }) {
   const ctx = await parseAssetForPropertyRead(projectRoot, asset_path);
-  const matches = indexBlueprintGraphs(ctx).graphs.filter(graph => graph.name === graph_name);
-  if (matches.length !== 1) return { status: matches.length ? 'ambiguous_graph' : 'graph_not_found' };
+  const { graphs } = indexBlueprintGraphs(ctx);
+  const { graph, candidates: sameName } = selectGraph(graphs, graph_name);
+  if (!graph) {
+    return sameName.length ? { status: 'ambiguous_graph', ...ambiguousGraphDetails(ctx, sameName) }
+      : { status: 'graph_not_found', ...availableGraphs(graphs) };
+  }
 
   const candidates = [];
-  for (const row of matches[0]._nodes) {
+  for (const row of graph._nodes) {
     if (row.className !== 'K2Node_CallFunction') continue;
     if (node_id !== undefined && row.export_index !== node_id) continue;
     const shape = parseNodeShape(ctx, row.export, row.export_index);
@@ -878,10 +833,11 @@ async function inspectSavedCallInputs(projectRoot, { asset_path, graph_name, mem
     ...propertyTagLayoutForPackage(ctx.summary), ...pinBlockLayoutForPackage(ctx.summary),
   });
   if (block.malformed || !block.nodeGuid || block.pins.length === 0) {
-    return { node, owner, status: 'pin_data_unavailable' };
+    return { node, owner, graph, status: 'pin_data_unavailable',
+      reason: pinBlockFailure(block) ?? 'no_pins_saved' };
   }
   const pins = block.pins.filter(p => p.pin_id && !p.bOrphanedPin && p.direction === 'EGPD_Input');
-  return { node, owner, ...inspectInputLiterals(pins, pin) };
+  return { node, owner, graph, ...inspectInputLiterals(pins, pin) };
 }
 
 function inspectInputLiterals(pins, pinName, liveArgs) {
@@ -928,22 +884,23 @@ export async function inspectBlueprintInputs(projectRoot, params, readLive) {
     throw new Error('node_id must be a positive numeric export index');
   }
   if (!graph_name?.trim() || (pin !== undefined && !pin.trim())) throw new Error('Expected a nonempty graph and input name');
-  const { owner, node, ...saved } = await inspectSavedCallInputsSafe(projectRoot, { ...params, node_id: index });
+  const { owner, node, graph, ...saved } = await inspectSavedCallInputsSafe(projectRoot, { ...params, node_id: index });
   if (saved.available === false) saved.status = saved.reason;
   const result = { asset_path, graph_name, selection_basis: 'saved_function_call', node, saved,
     live: { status: 'not_requested' }, argument_evaluation: 'not_performed', runtime: 'not_evaluated' };
   if (source === 'saved') return result;
-  if (!node?.node_guid || !owner || !readLive) {
+  if (!node?.node_guid || !owner || !readLive || graph.nested) {
     result.live = { status: !node ? 'no_unique_saved_node' : !node.node_guid ? 'missing_saved_guid'
-      : !owner ? 'unsupported_live_mount' : 'editor_unavailable' };
+      
+      : graph.nested ? 'nested_graph_not_resolved_live' : !owner ? 'unsupported_live_mount' : 'editor_unavailable' };
     return result;
   }
 
   try {
-    const args = { blueprint_name: owner, graph_name, node_id: node.node_guid };
+    const args = { blueprint_name: owner, graph_name: graph.name, node_id: node.node_guid };
     const response = await readLive(args);
     const detail = response?.result ?? response;
-    const matchesNode = data => data?.graph_name === graph_name &&
+    const matchesNode = data => data?.graph_name === graph.name &&
       typeof data.node_id === 'string' && data.node_id.toUpperCase() === node.node_guid.toUpperCase();
     if (!matchesNode(detail) || detail.node_class !== 'K2Node_CallFunction' || !Array.isArray(detail.pins)) {
       result.live = { status: 'unexpected_node_reply' };
@@ -1009,48 +966,50 @@ async function bpShowNode(projectRoot, params) {
   const nodeExport = exports[nodeExportIndex - 1];
   const className = resolvePackageIndex(nodeExport.classIndex, exports, imports, 'objectName');
   const shape = parseNodeShape(ctx, nodeExport, nodeExportIndex);
-  const semantics = className?.startsWith('K2Node_')
-    ? extractNodeSemantics(className, shape.rawProps) : {};
+  const semantics = extractNodeSemantics(className, shape.rawProps);
 
   // Graph context — which graph does this node live in?
   const { graphs } = indexBlueprintGraphs(ctx);
   const graph = graphs.find(g => g.export_index === nodeExport.outerIndex);
 
-  // Pin-block completion via topology. Share the ctx already parsed above —
-  // avoids a second read of the uasset bytes. Keyed by (graph_name, guid)
-  // per D70 uniqueness invariant. When the M-spatial graph lookup returned
-  // null (orphan graph case), pin_block degrades to not_available rather
-  // than scanning all graphs — NodeGuids are NOT unique across sibling
-  // graphs in one BP, so a cross-graph scan could return pins from a
-  // coincident-guid node in the wrong graph (audit F-10).
+  // Read this export's own pin block, keyed by export index: NodeGuids repeat
+  // across sibling graphs, so a guid lookup could return another node's pins.
   let pinsOut = [];
-  let pinBlockAvailable = false;
-  const oracleGuid = shape.row.node_guid ?? null;
-  if (oracleGuid && graph) {
-    const topology = extractBPEdgeTopologyFromCtx(ctx, assetPath);
-    const match = topology.graphs?.[graph.name]?.nodes?.[oracleGuid];
+  let pinDataError = null;
+  if (!isGraphNodeExportClass(className)) {
+    pinDataError = 'not_a_supported_graph_node';
+  } else {
+    const entry = topologyGraphByIndex(extractBPEdgeTopologyFromCtx(ctx, assetPath), nodeExport.outerIndex);
+    const match = Object.values(entry.nodes).find(n => n.export_index === nodeExportIndex);
     if (match) {
       pinsOut = Object.entries(match.pins).map(([pinId, pin]) => shapePublicPin(pinId, pin));
-      pinBlockAvailable = true;
+    } else {
+      pinDataError = entry.unreadable_nodes.find(n => n.node_id === nodeExportIndex)?.reason ?? 'node_not_indexed';
     }
   }
+  const pinBlockAvailable = pinDataError === null;
 
   const node = {
     ...shape.row,
     outer_graph_name: graph?.name ?? null,
     outer_graph_type: graph?.graph_type ?? null,
+    ...(graph?.nested ? { outer_graph_path: graph.graph_path } : {}),
     member_name: semantics.member_name ?? null,
     target_class: semantics.target_class ?? null,
     macro_path: semantics.macro_path ?? null,
     properties: shape.rawProps,
+    ...(shape.unsupported.length ? { unsupported_properties: shape.unsupported } : {}),
+    ...(className?.startsWith('AnimGraphNode_') && !shape.failure && !shape.rawProps.Node && !shape.unsupported.some(u => u.name === 'Node')
+      ? { node_settings: 'class_defaults' } : {}),
     pins: pinsOut,
+    ...(pinDataError ? { pin_data_error: pinDataError } : {}),
   };
 
   const lookup = {};
   if (graph && className === 'K2Node_CallFunction') {
-    lookup.input_inspection = inputInspectionHint(assetPath, graph.name, nodeExportIndex);
+    lookup.input_inspection = inputInspectionHint(assetPath, graphRefFor(graph), nodeExportIndex);
   }
-  if (!pinBlockAvailable && graph && graph._nodes.some(row => row.export_index === nodeExportIndex)) {
+  if (!pinBlockAvailable && graph && !graph.nested && graph._nodes.some(row => row.export_index === nodeExportIndex)) {
     // The native resolver takes /Game package names. Rebuild that name from
     // the resolved file when the caller supplies a project-relative path.
     const owner = gamePackageName(projectRoot, diskPath);
@@ -1138,25 +1097,11 @@ export const extractBPEdgeTopologySafe = withAssetExistenceCheck(extractBPEdgeTo
 
 // ── M-new Verb-surface shared helpers ──────────────────────────────────────
 //
-// Exec-vs-data pin classification by NAME CONVENTION — PinCategory is not
-// captured in the current S-B-base parse (parsePinBlock skips FEdGraphPinType
-// bytes). The vocabulary below covers every exec pin observed across the
-// Oracle-A-v2 corpus (BP_OSPlayerR + BP_OSControlPoint + children): standard
-// entry/exit (`execute`, `then`, `else`, `completed`, `throw`), Sequence
-// fan-out (`then_0`...`then_N`), DynamicCast (`CastFailed`), WhileLoop
-// (`LoopBody`), SwitchEnum/Integer (`Out 0`...`Out N`, `Default`). Match is
-// case-insensitive. Pins whose name falls outside this set are classified as
-// data — acceptable for the 5 v1 verbs; false-negatives surface as "data
-// edges that should have been exec" and can be addressed by later PinCategory
-// capture (S-B-overrides scope). KNOWN FALSE-POSITIVE RISK: the word
-// "Default" appears as both SwitchEnum/String's default-case exec output
-// (legit exec) and could conceivably appear as a data pin named "Default"
-// on a user-defined node. No such false-positive in the current corpus —
-// S-B-overrides can tighten this by reading PinCategory when it lands.
-const EXEC_PIN_NAME_RE = /^(execute|exec|then|else|completed|castfailed|loopbody|throw|default)(_\d+)?$|^out( \d+)?$/i;
+// The saved PinCategory decides exec or data. Names can't: an Enhanced Input
+// node's exec outputs are called Triggered, Started and so on. FNames compare
+// without case, and a package can hold the spelling "Exec".
 function isExecPin(pin) {
-  if (!pin || typeof pin.name !== 'string') return false;
-  return EXEC_PIN_NAME_RE.test(pin.name);
+  return pin?.category?.toLowerCase() === 'exec';
 }
 
 // Older spatial queries returned the four uint32 words in file order. Keep
@@ -1174,23 +1119,53 @@ function normalizeNodeGuidInput(rawInput, nodes) {
   return rawInput;
 }
 
+const EMPTY_TOPOLOGY_GRAPH = { nodes: {}, unreadable_nodes: [] };
+
+/** A graph's topology entry by export index. Absent when it owns no node. */
+function topologyGraphByIndex(topology, exportIndex) {
+  return Object.values(topology.graphs).find(g => g.export_index === exportIndex) ?? EMPTY_TOPOLOGY_GRAPH;
+}
+
 /**
- * Look up a graph by name in topology.graphs, returning the graph entry or
- * an FA-β `graph_not_found` envelope with the available_graphs enumeration.
- * Shared by bp_trace_exec, bp_trace_data, bp_neighbors.
+ * Resolve the graph and start node shared by bp_trace_exec, bp_trace_data and
+ * bp_neighbors. Returns { envelope } with a reason when either is missing,
+ * else { graph, nodes, nodeGuid, caveats }. `idField` names the caller's
+ * node parameter so the reply echoes it.
  */
-function resolveTopologyGraph(topology, assetPath, graphName) {
-  const graph = topology.graphs?.[graphName];
-  if (graph) return { graph };
-  return {
-    envelope: {
-      available: false,
-      reason: 'graph_not_found',
-      asset_path: assetPath,
-      graph_name: graphName,
-      available_graphs: Object.keys(topology.graphs ?? {}),
-    },
+async function resolveTopologyNode(projectRoot, params, idField) {
+  const { asset_path: assetPath, graph_name: graphName } = params;
+  const rawId = params[idField];
+  if (!graphName) throw new Error('Missing required parameter: graph_name');
+  if (!rawId) throw new Error(`Missing required parameter: ${idField}`);
+
+  const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
+  const { graphs } = indexBlueprintGraphs(ctx);
+  const { graph, candidates } = selectGraph(graphs, graphName);
+  const fail = (reason, details = {}) => ({
+    envelope: { available: false, reason, asset_path: assetPath, graph_name: graphName, ...details },
+  });
+  if (!graph) {
+    return candidates.length ? fail('ambiguous_graph', ambiguousGraphDetails(ctx, candidates))
+      : fail('graph_not_found', availableGraphs(graphs));
+  }
+
+  const entry = topologyGraphByIndex(extractBPEdgeTopologyFromCtx(ctx, assetPath), graph.export_index);
+  // Persisted file-order inputs from older readers still resolve to the engine GUID.
+  let nodeGuid = normalizeNodeGuidInput(rawId, entry.nodes);
+  if (!entry.nodes[nodeGuid]) {
+    const row = [...graph._nodes, ...graph._comments]
+      .find(n => String(n.export_index) === String(rawId) || n.export.objectName === rawId);
+    const unreadable = entry.unreadable_nodes.find(n => n.node_id === row?.export_index);
+    if (unreadable) return fail('node_pins_unreadable', { [idField]: rawId, node: unreadable });
+    nodeGuid = Object.keys(entry.nodes).find(guid => entry.nodes[guid].export_index === row?.export_index);
+    if (!nodeGuid) return fail('node_not_found', { [idField]: normalizeNodeGuidInput(rawId, entry.nodes) });
+  }
+  // Links to these nodes can't be followed, so an empty answer isn't proof of no link.
+  const caveats = {
+    ...(entry.unreadable_nodes.length ? { unreadable_nodes: entry.unreadable_nodes } : {}),
+    ...(graph._unsupported.size ? { unsupported_nodes: unsupportedNodes(graph) } : {}),
   };
+  return { graph, nodes: entry.nodes, nodeGuid, caveats };
 }
 
 /**
@@ -1205,6 +1180,7 @@ function shapePublicPin(pinId, pin) {
     pin_kind: isExecPin(pin) ? 'exec' : 'data',
     linked_to: pin.linked_to,
   };
+  if (pin.unresolved_links) out.unresolved_links = pin.unresolved_links;
   if ('default_value' in pin) out.default_value = pin.default_value;
   if ('autogenerated_default_value' in pin) {
     out.autogenerated_default_value = pin.autogenerated_default_value;
@@ -1223,31 +1199,12 @@ function shapePublicPin(pinId, pin) {
 // 'then' chain from a branch" style queries).
 async function bpTraceExec(projectRoot, params) {
   const assetPath = params.asset_path;
-  const graphName = params.graph_name;
-  const rawStartGuid = params.start_node_id;
-  if (!graphName) throw new Error('Missing required parameter: graph_name');
-  if (!rawStartGuid) throw new Error('Missing required parameter: start_node_id');
-
   const maxDepth = Math.max(1, Math.min(params.max_depth ?? 50, 500));
   const pinNameFilter = params.pin_name ?? null;
 
-  const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
-  const topology = extractBPEdgeTopologyFromCtx(ctx, assetPath);
-  const g = resolveTopologyGraph(topology, assetPath, graphName);
-  if (g.envelope) return g.envelope;
-
-  const nodes = g.graph.nodes;
-  // Persisted file-order inputs from older readers still resolve to the engine GUID.
-  const startGuid = normalizeNodeGuidInput(rawStartGuid, nodes);
-  if (!nodes[startGuid]) {
-    return {
-      available: false,
-      reason: 'node_not_found',
-      asset_path: assetPath,
-      graph_name: graphName,
-      start_node_id: startGuid,
-    };
-  }
+  const start = await resolveTopologyNode(projectRoot, params, 'start_node_id');
+  if (start.envelope) return start.envelope;
+  const { graph, nodes, nodeGuid: startGuid, caveats } = start;
 
   const chain = [];
   const visited = new Set();
@@ -1292,7 +1249,8 @@ async function bpTraceExec(projectRoot, params) {
 
   return {
     asset_path: assetPath,
-    graph_name: graphName,
+    graph_name: graph.name,
+    ...(graph.nested ? { graph_path: graph.graph_path } : {}),
     start_node_id: startGuid,
     pin_name_filter: pinNameFilter,
     max_depth: maxDepth,
@@ -1300,7 +1258,8 @@ async function bpTraceExec(projectRoot, params) {
     truncated_at_depth: depthCapHit,
     chain_length: chain.length,
     chain,
-    ...faBetaManifest([], ['exec_connectivity', 'pin_block']),
+    ...caveats,
+    ...faBetaManifest(Object.keys(caveats), ['exec_connectivity', 'pin_block']),
   };
 }
 
@@ -1313,30 +1272,11 @@ async function bpTraceExec(projectRoot, params) {
 // list is more natural than a deduped node chain.
 async function bpTraceData(projectRoot, params) {
   const assetPath = params.asset_path;
-  const graphName = params.graph_name;
-  const rawStartGuid = params.start_node_id;
-  if (!graphName) throw new Error('Missing required parameter: graph_name');
-  if (!rawStartGuid) throw new Error('Missing required parameter: start_node_id');
-
   const maxDepth = Math.max(1, Math.min(params.max_depth ?? 50, 500));
 
-  const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
-  const topology = extractBPEdgeTopologyFromCtx(ctx, assetPath);
-  const g = resolveTopologyGraph(topology, assetPath, graphName);
-  if (g.envelope) return g.envelope;
-
-  const nodes = g.graph.nodes;
-  // F-2 input bridge: see bpTraceExec.
-  const startGuid = normalizeNodeGuidInput(rawStartGuid, nodes);
-  if (!nodes[startGuid]) {
-    return {
-      available: false,
-      reason: 'node_not_found',
-      asset_path: assetPath,
-      graph_name: graphName,
-      start_node_id: startGuid,
-    };
-  }
+  const start = await resolveTopologyNode(projectRoot, params, 'start_node_id');
+  if (start.envelope) return start.envelope;
+  const { graph, nodes, nodeGuid: startGuid, caveats } = start;
 
   const sinks = [];
   const visited = new Set();
@@ -1378,14 +1318,16 @@ async function bpTraceData(projectRoot, params) {
 
   return {
     asset_path: assetPath,
-    graph_name: graphName,
+    graph_name: graph.name,
+    ...(graph.nested ? { graph_path: graph.graph_path } : {}),
     start_node_id: startGuid,
     max_depth: maxDepth,
     max_depth_reached: maxDepthReached,
     truncated_at_depth: depthCapHit,
     sink_count: sinks.length,
     sinks,
-    ...faBetaManifest([], ['exec_connectivity', 'pin_block']),
+    ...caveats,
+    ...faBetaManifest(Object.keys(caveats), ['exec_connectivity', 'pin_block']),
   };
 }
 
@@ -1397,34 +1339,16 @@ async function bpTraceData(projectRoot, params) {
 // they appear in `outgoing` only (not double-counted in `incoming`).
 async function bpNeighbors(projectRoot, params) {
   const assetPath = params.asset_path;
-  const graphName = params.graph_name;
-  const rawNodeGuid = params.node_id;
-  if (!graphName) throw new Error('Missing required parameter: graph_name');
-  if (!rawNodeGuid) throw new Error('Missing required parameter: node_id');
-
   const directionFilter = params.direction ?? 'both';
   if (!['incoming', 'outgoing', 'both'].includes(directionFilter)) {
     throw new Error(`Invalid direction: ${directionFilter} (expected 'incoming', 'outgoing', or 'both')`);
   }
 
-  const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
-  const topology = extractBPEdgeTopologyFromCtx(ctx, assetPath);
-  const g = resolveTopologyGraph(topology, assetPath, graphName);
-  if (g.envelope) return g.envelope;
-
-  const nodes = g.graph.nodes;
-  // F-2 input bridge: see bpTraceExec.
-  const nodeGuid = normalizeNodeGuidInput(rawNodeGuid, nodes);
+  const found = await resolveTopologyNode(projectRoot, params, 'node_id');
+  if (found.envelope) return found.envelope;
+  const { graph, nodes, nodeGuid, caveats } = found;
   const target = nodes[nodeGuid];
-  if (!target) {
-    return {
-      available: false,
-      reason: 'node_not_found',
-      asset_path: assetPath,
-      graph_name: graphName,
-      node_id: nodeGuid,
-    };
-  }
+  const unresolved = Object.values(target.pins).flatMap(pin => pin.unresolved_links ?? []);
 
   const outgoing = [];
   const incoming = [];
@@ -1478,14 +1402,17 @@ async function bpNeighbors(projectRoot, params) {
 
   return {
     asset_path: assetPath,
-    graph_name: graphName,
+    graph_name: graph.name,
+    ...(graph.nested ? { graph_path: graph.graph_path } : {}),
     node_id: nodeGuid,
     direction: directionFilter,
     incoming_count: incoming.length,
     outgoing_count: outgoing.length,
     incoming,
     outgoing,
-    ...faBetaManifest([], ['exec_connectivity', 'pin_block']),
+    ...(unresolved.length ? { unresolved_links: unresolved } : {}),
+    ...caveats,
+    ...faBetaManifest(Object.keys(caveats), ['exec_connectivity', 'pin_block']),
   };
 }
 

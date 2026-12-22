@@ -767,6 +767,14 @@ bool FUEMCPAssetEditorCaptureOutputPathTest::RunTest(const FString& Parameters)
 	ViewportEscaping->SetStringField(TEXT("output_path"), EscapingRelative);
 	TestEqual(TEXT("get_viewport_screenshot refuses an escaping output_path first"),
 		CodeOf(Dispatch(TEXT("get_viewport_screenshot"), ViewportEscaping)), FString(TEXT("CAPTURE_PATH_OUTSIDE_PROJECT")));
+	TSharedPtr<FJsonObject> PreviewEscaping = AssetParams(TEXT("/Game/__UEMCPTests/BP_DoesNotExist"));
+	PreviewEscaping->SetStringField(TEXT("output_path"), Outside);
+	TestEqual(TEXT("get_asset_preview_render refuses an outside output_path first"),
+		CodeOf(Dispatch(TEXT("get_asset_preview_render"), PreviewEscaping)), FString(TEXT("CAPTURE_PATH_OUTSIDE_PROJECT")));
+	TSharedPtr<FJsonObject> LegacyEscaping = MakeShared<FJsonObject>();
+	LegacyEscaping->SetStringField(TEXT("filepath"), Outside);
+	TestEqual(TEXT("take_screenshot refuses an outside filepath first"),
+		CodeOf(Dispatch(TEXT("take_screenshot"), LegacyEscaping)), FString(TEXT("CAPTURE_PATH_OUTSIDE_PROJECT")));
 	return true;
 }
 

@@ -1088,6 +1088,15 @@ console.log('\n── Group 25: P0-10 Vector Shape Validation ──');
     t.assert(res.result.base64.startsWith('/9j/'),
       'base64 carries JPEG SOI marker (FFD8 → /9j/ in base64)');
 
+    // The first render of a session compiles shaders, so it gets more than the default budget.
+    t.assert(fake.lastCall('get_asset_preview_render').timeoutMs === 60_000, 'a preview render gets a 60 s timeout');
+    const saves = { asset_path: '/Game/Meshes/SM_Cube.SM_Cube', output_path: 'preview.jpg' };
+    const sent = () => fake.calls.filter(c => c.type === 'get_asset_preview_render').length;
+    const already = sent();
+    await executeMenhanceTool('get_asset_preview_render', saves, cm);
+    await executeMenhanceTool('get_asset_preview_render', saves, cm);
+    t.assert(sent() === already + 2, 'a preview saved to disk is rendered every time, not answered from the cache');
+
     const call = fake.lastCall('get_asset_preview_render');
     t.assert(call && call.port === 55558,
       'get_asset_preview_render routed to tcp-55558');

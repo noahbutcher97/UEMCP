@@ -25,7 +25,10 @@
 //   - FGameplayTagContainer: int32 count + N × FName (native binary, flag 0x08)
 //   - FSoftObjectPath: FName (UE 5.1+ asset path) + FString (sub-path)
 
-import { Cursor, readFNameAtCursor, readTaggedPropertyStream, serializedStructPath } from './uasset-parser.mjs';
+import {
+  Cursor, readFNameAtCursor, readLegacyPropertyTag, readTaggedPropertyStream, readTextPropertyValue,
+  readEdGraphPinType, serializedStructPath, SOFT_REFERENCE_PROPERTY_TYPES, UE4_INNER_ARRAY_TAG_INFO, UE5_LARGE_WORLD_COORDINATES,
+} from './uasset-parser.mjs';
 import { PROPERTY_READ_REASON_GROUPS, PropertyReadError } from './property-read-contract.mjs';
 
 const HAS_BINARY_NATIVE = 0x08;
@@ -78,8 +81,9 @@ function readInstance(cur, names, opts) {
   };
   const imp = opts.imports?.[-index - 1];
   const binaryReader = INSTANCE_BINARY_READERS.get(type);
-  if (!imp || imp.classPackage !== '/Script/CoreUObject' || imp.className !== 'ScriptStruct' ||
-      (!binaryReader && !INSTANCE_TAGGED_TYPES.has(type))) return unresolved('unsupported_instance_type');
+  if (!imp || imp.classPackage !== '/Script/CoreUObject' || imp.className !== 'ScriptStruct') {
+    return unresolved('unsupported_instance_type');
+  }
   if ((opts.instanceDepth ?? 0) >= 16 || size > 1024 * 1024) return unresolved('instance_limit');
   if (binaryReader) {
     const value = binaryReader(payload);
@@ -87,7 +91,13 @@ function readInstance(cur, names, opts) {
     return { type, value };
   }
   const value = readTaggedPropertyStream(payload, size, names, { ...opts, instanceDepth: (opts.instanceDepth ?? 0) + 1 });
-  if (!value.terminated || value.truncated || payload.remaining() !== 0) return unresolved('invalid_instance_payload');
+  if (value.truncated) return unresolved('instance_limit');
+  // A struct outside the known set may write its own binary. A stream with at
+  // least one tag that ends on the last byte shows it is an ordinary one.
+  const known = INSTANCE_TAGGED_TYPES.has(type);
+  if (!value.terminated || payload.remaining() !== 0 || (!known && value.propertyCount === 0)) {
+    return unresolved(known ? 'invalid_instance_payload' : 'unsupported_instance_type');
+  }
   return { type, value: value.properties, ...(value.unsupported.length ? { issues: value.unsupported } : {}) };
 }
 
@@ -207,6 +217,10 @@ function readStructElement(cur, structType, outerFlags, names, opts) {
   }
   const virtualEnd = cur.buf.length;
   const sub = readTaggedPropertyStream(cur, virtualEnd, names, opts);
+  if (!structName && sub.propertyCount === 0) {
+    // Without a name or a single tag, nothing shows these bytes are a stream.
+    return { __unsupported__: true, reason: CONTAINER_REASONS.mapValueStructNameMissing };
+  }
   if (!sub.terminated) {
     return {
       __unsupported__: true,
@@ -236,52 +250,139 @@ function extractKnownStructFields(structName, p) {
   }
 }
 
+/** Two decodings agree when their JSON forms do. */
+function sameValue(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * How may one element of this type be laid out?
+ *
+ * Most types have one layout. Two do not say which they use:
+ *   - A byte property over an enum stores the enum entry's FName. A modern tag
+ *     names the enum; a legacy tag inside a container does not.
+ *   - A struct is native or tagged, and the container's one native flag covers
+ *     a map's key and value together.
+ * Each choice is a reader, best guess first; the caller keeps the one that
+ * consumes the declared size exactly.
+ */
+function elementReaders(typeNode, tag, names, opts) {
+  const type = typeNode?.name ?? null;
+  const asName = cur => readKnownFName(cur, names);
+  if (type === 'ByteProperty') {
+    const asByte = cur => cur.readUInt8();
+    if (typeNode.params?.length) return [asName, asByte];
+    return opts.legacyPropertyTags ? [asByte, asName] : [asByte];
+  }
+  const scalar = SCALAR_ELEMENT_READERS.get(type);
+  if (scalar) return [cur => scalar(cur, names, opts)];
+  if (SOFT_REFERENCE_PROPERTY_TYPES.has(type)) return [cur => readSoftReference(cur, names, opts)];
+  if (type === 'TextProperty') {
+    return [cur => {
+      const text = readTextPropertyValue(cur, names, opts);
+      return text === null
+        ? { __unsupported__: true, reason: PROPERTY_READ_REASON_GROUPS.parserCore.localizedText } : text;
+    }];
+  }
+  if (type !== 'StructProperty') return [];
+  const structType = typeNode.params?.[0];
+  if (isInstanceType(structType)) {
+    if (!supportsInstancedStructLayout(opts.summary)) {
+      return [() => ({ __unsupported__: true, reason: 'unsupported_instance_layout' })];
+    }
+    return [(cur, path) => readInstance(cur, names, { ...opts, fieldPath: opts.fieldPath + path })];
+  }
+  const native = cur => readStructElement(cur, structType, tag.flags | HAS_BINARY_NATIVE, names, opts);
+  const tagged = cur => readStructElement(cur, structType, tag.flags & ~HAS_BINARY_NATIVE, names, opts);
+  if (!opts.legacyPropertyTags && !(tag.flags & HAS_BINARY_NATIVE)) return [tagged];
+  return opts.structHandlers?.get(serializedStructPath(structType)) ? [native, tagged] : [tagged];
+}
+
+/** An enum entry's FName. A bad index means these bytes are not a name. */
+function readKnownFName(cur, names) {
+  const name = readFNameAtCursor(cur, names);
+  if (name.startsWith('[bad-fname-idx=')) throw new Error('name index out of range');
+  return name;
+}
+
+/**
+ * Try each layout from the same position and keep the one that consumes the
+ * payload exactly. Two exact fits with different answers are ambiguous, and
+ * an ambiguous read is refused rather than guessed.
+ */
+function readExactLayout(cur, attempts, opts) {
+  const start = cur.tell();
+  let match = null;
+  let refusal = null;
+  for (const attempt of attempts) {
+    cur.seek(start);
+    const reported = opts.instanceIssues?.length;
+    // What a rejected layout reported was read from the wrong bytes.
+    const reject = marker => {
+      if (opts.instanceIssues) opts.instanceIssues.length = reported;
+      refusal ??= marker;
+    };
+    let value;
+    try {
+      value = attempt();
+    } catch (err) {
+      if (attempts.length === 1) throw err;
+      reject({ __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch });
+      continue;
+    }
+    if (value?.__unsupported__) { reject(value); continue; }
+    if (cur.remaining()) {
+      reject({ __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch });
+      continue;
+    }
+    if (match && !sameValue(match.value, value)) {
+      return { __unsupported__: true, reason: CONTAINER_REASONS.containerLayoutAmbiguous };
+    }
+    if (match && opts.instanceIssues) opts.instanceIssues.length = reported;
+    match ??= { value };
+  }
+  if (!match) return refusal;
+  cur.seek(cur.buf.length);
+  return match.value;
+}
+
 /** Read `count` elements of `innerTypeParams` from cur. Returns array or marker. */
 function readArrayElements(cur, outerTag, count, innerTypeParams, names, opts) {
-  const innerTypeName = innerTypeParams?.[0]?.name ?? null;
-  const elements = [];
-  const scalarReader = innerTypeName && SCALAR_ELEMENT_READERS.get(innerTypeName);
-  if (scalarReader) {
-    for (let i = 0; i < count; i++) elements.push(scalarReader(cur, names, opts));
-    return elements;
-  }
-  if (innerTypeName === 'StructProperty') {
-    if (isInstanceType(innerTypeParams[0].params?.[0])) {
-      if (!supportsInstancedStructLayout(opts.summary)) return { __unsupported__: true, reason: 'unsupported_instance_layout' };
-      for (let i = 0; i < count; i++) {
-        elements.push(readInstance(cur, names, { ...opts, fieldPath: opts.fieldPath + '[' + i + ']' }));
+  let typeNode = innerTypeParams?.[0];
+  if (typeNode?.name === 'StructProperty' && !typeNode.params?.[0]?.name) {
+    // A legacy array of structs repeats a full tag ahead of its elements, and
+    // that tag names the struct. A legacy set of structs names it nowhere.
+    if (outerTag.type === 'ArrayProperty' && opts.legacyPropertyTags && opts.ue4Version >= UE4_INNER_ARRAY_TAG_INFO) {
+      const inner = readLegacyPropertyTag(cur, names, opts.ue4Version, opts.ue5Version ?? 0);
+      if (inner.terminator || inner.type !== 'StructProperty' || inner.unsupportedExtensions) {
+        return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: '<null>' };
       }
-      if (cur.remaining()) return { __unsupported__: true, reason: 'invalid_instance_array_size' };
-      return elements;
+      typeNode = { name: 'StructProperty', params: inner.typeParams };
     }
-    const structType = innerTypeParams[0].params?.[0];
-    const structName = serializedStructPath(structType);
-    if (!structName) {
+    if (count > 0 && !typeNode.params?.[0]?.name) {
       return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: '<null>' };
     }
-    // Tier 2 (D46): tagged-stream elements walk without a handler; only native
-    // binary requires a known layout and fails out here.
-    const hasHandler = opts.structHandlers?.get(structName);
-    if ((outerTag.flags & HAS_BINARY_NATIVE) && !hasHandler) {
-      return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: structName };
-    }
+  }
+  const readers = elementReaders(typeNode, outerTag, names, opts);
+  if (!readers.length) {
+    return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: typeNode?.name ?? '<null>' };
+  }
+  if (count === 0) return [];
+  const structName = typeNode.name === 'StructProperty' ? serializedStructPath(typeNode.params?.[0]) : undefined;
+  const value = readExactLayout(cur, readers.map(read => () => {
+    const elements = [];
     for (let i = 0; i < count; i++) {
-      const el = readStructElement(cur, structType, outerTag.flags, names, opts);
-      if (el && el.__unsupported__) {
-        // Abort on first unsupported element — cursor likely desynced.
-        return { __unsupported__: true, reason: el.reason, inner_type: el.inner_type };
-      }
+      const el = read(cur, '[' + i + ']');
+      // Abort on the first unsupported element: the cursor is likely desynced.
+      if (el?.__unsupported__) return el;
       elements.push(el);
     }
     return elements;
+  }), opts);
+  if (value?.reason === CONTAINER_REASONS.taggedStructTerminatorMissing && (outerTag.flags & HAS_BINARY_NATIVE)) {
+    return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: structName };
   }
-  if (innerTypeName === 'SoftObjectProperty' || innerTypeName === 'SoftClassProperty') {
-    for (let i = 0; i < count; i++) {
-      elements.push(readSoftReference(cur, names, opts));
-    }
-    return elements;
-  }
-  return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: innerTypeName ?? '<null>' };
+  return value;
 }
 
 // ── Container handlers (ArrayProperty / SetProperty) ──────────────────
@@ -327,10 +428,8 @@ export function handleArrayProperty(cur, tag, names, opts) {
 //   per element: key_bytes value_bytes (both raw, no per-entry tag header)
 //
 // Key type dispatch reads tag.typeParams[0]; value type reads tag.typeParams[1].
-// Supported keys: scalars through SCALAR_ELEMENT_READERS (int/name/str/enum/etc.).
-// Struct keys emit {unsupported, reason:"struct_key_map"} — the wire format
-// for struct keys varies with the struct's serialization traits and requires
-// a resolver this tier doesn't ship.
+// elementReaders() lists the layouts each side may use, and the combination
+// that consumes the payload exactly is kept.
 function readMapPropertyBody(cur, tag, names, opts) {
   const numRemoved = cur.readInt32();
   if (numRemoved < 0 || numRemoved > INT_MAX_ELEMENTS) {
@@ -344,55 +443,31 @@ function readMapPropertyBody(cur, tag, names, opts) {
   if (count < 0 || count > INT_MAX_ELEMENTS) {
     return { __unsupported__: true, reason: CONTAINER_REASONS.containerCountUnreasonable };
   }
-  const keyType = tag.typeParams?.[0]?.name ?? null;
-  const valueTypeParams = tag.typeParams?.[1] ?? null;
-  const valueType = valueTypeParams?.name ?? null;
-  if (!keyType || !valueType) {
+  const [keyNode, valueNode] = tag.typeParams ?? [];
+  if (!keyNode?.name || !valueNode?.name) {
     return { __unsupported__: true, reason: CONTAINER_REASONS.mapTypeParamsMissing };
   }
-  // Legacy tags omit the enum identity of each byte property. An enumerated
-  // byte is stored as an FName, so the boundary between key and value is unknown.
-  if (count && opts.legacyPropertyTags && (keyType === 'ByteProperty' || valueType === 'ByteProperty')) {
-    return {
-      __unsupported__: true,
-      reason: keyType === 'ByteProperty' ? CONTAINER_REASONS.mapKeyTypeUnsupported : CONTAINER_REASONS.mapValueTypeUnsupported,
-      detail: 'legacy ByteProperty without enum identity',
-    };
+  const keyReaders = elementReaders(keyNode, tag, names, opts);
+  if (!keyReaders.length) {
+    return { __unsupported__: true, reason: CONTAINER_REASONS.mapKeyTypeUnsupported, detail: keyNode.name };
   }
-  if (keyType === 'StructProperty') {
-    return { __unsupported__: true, reason: CONTAINER_REASONS.structKeyMap };
+  const valueReaders = elementReaders(valueNode, tag, names, opts);
+  if (!valueReaders.length) {
+    return { __unsupported__: true, reason: CONTAINER_REASONS.mapValueTypeUnsupported, detail: valueNode.name };
   }
-  const keyReader = SCALAR_ELEMENT_READERS.get(keyType);
-  if (!keyReader) {
-    return { __unsupported__: true, reason: CONTAINER_REASONS.mapKeyTypeUnsupported, detail: keyType };
-  }
-  const valueScalarReader = SCALAR_ELEMENT_READERS.get(valueType);
-  const entries = [];
-  for (let i = 0; i < count; i++) {
-    const key = keyReader(cur, names, opts);
-    let value;
-    if (valueScalarReader) {
-      value = valueScalarReader(cur, names, opts);
-    } else if (valueType === 'StructProperty') {
-      const structType = valueTypeParams.params?.[0];
-      if (!structType?.name) {
-        return { __unsupported__: true, reason: CONTAINER_REASONS.mapValueStructNameMissing };
-      }
-      const el = isInstanceType(structType)
-        ? readInstance(cur, names, { ...opts, fieldPath: opts.fieldPath + '[' + i + '].value' })
-        : readStructElement(cur, structType, tag.flags, names, opts);
-      if (el && el.__unsupported__) {
-        return { __unsupported__: true, reason: el.reason, inner_type: el.inner_type };
-      }
-      value = el;
-    } else if (valueType === 'SoftObjectProperty' || valueType === 'SoftClassProperty') {
-      value = readSoftReference(cur, names, opts);
-    } else {
-      return { __unsupported__: true, reason: CONTAINER_REASONS.mapValueTypeUnsupported, detail: valueType };
+  if (count === 0) return [];
+  const attempts = keyReaders.flatMap(readKey => valueReaders.map(readValue => () => {
+    const entries = [];
+    for (let i = 0; i < count; i++) {
+      const key = readKey(cur, '[' + i + '].key');
+      if (key?.__unsupported__) return key;
+      const value = readValue(cur, '[' + i + '].value');
+      if (value?.__unsupported__) return value;
+      entries.push({ key, value });
     }
-    entries.push({ key, value });
-  }
-  return entries;
+    return entries;
+  }));
+  return readExactLayout(cur, attempts, opts);
 }
 
 export function handleMapProperty(cur, tag, names, opts) {
@@ -442,24 +517,29 @@ export function buildContainerHandlers() {
 
 // ── Primitive math structs (native binary; size is fixed) ───────────
 
-export function readFVectorBinary(cur) {
-  return { x: cur.readDouble(), y: cur.readDouble(), z: cur.readDouble() };
+// The FVector family widened to double at LARGE_WORLD_COORDINATES (UE 5.0).
+function readReal(cur, opts) {
+  return opts?.legacyPropertyTags && opts.ue5Version < UE5_LARGE_WORLD_COORDINATES ? cur.readFloat() : cur.readDouble();
 }
 
-export function readFRotatorBinary(cur) {
+export function readFVectorBinary(cur, opts) {
+  return { x: readReal(cur, opts), y: readReal(cur, opts), z: readReal(cur, opts) };
+}
+
+export function readFRotatorBinary(cur, opts) {
   // UE stores Rotator as pitch, yaw, roll in the binary layout.
-  return { pitch: cur.readDouble(), yaw: cur.readDouble(), roll: cur.readDouble() };
+  return { pitch: readReal(cur, opts), yaw: readReal(cur, opts), roll: readReal(cur, opts) };
 }
 
-export function readFQuatBinary(cur) {
-  return { x: cur.readDouble(), y: cur.readDouble(), z: cur.readDouble(), w: cur.readDouble() };
+export function readFQuatBinary(cur, opts) {
+  return { x: readReal(cur, opts), y: readReal(cur, opts), z: readReal(cur, opts), w: readReal(cur, opts) };
 }
 
-export function readFTransformBinary(cur) {
+export function readFTransformBinary(cur, opts) {
   return {
-    rotation: readFQuatBinary(cur),
-    translation: readFVectorBinary(cur),
-    scale3D: readFVectorBinary(cur),
+    rotation: readFQuatBinary(cur, opts),
+    translation: readFVectorBinary(cur, opts),
+    scale3D: readFVectorBinary(cur, opts),
   };
 }
 
@@ -483,13 +563,13 @@ export function readFGuidBinary(cur) {
 }
 
 // FVector2D: 2 × double
-export function readFVector2DBinary(cur) {
-  return { x: cur.readDouble(), y: cur.readDouble() };
+export function readFVector2DBinary(cur, opts) {
+  return { x: readReal(cur, opts), y: readReal(cur, opts) };
 }
 
 // FVector4: 4 × double (UE5 LWC — UE4 was 4 × float32).
-export function readFVector4Binary(cur) {
-  return { x: cur.readDouble(), y: cur.readDouble(), z: cur.readDouble(), w: cur.readDouble() };
+export function readFVector4Binary(cur, opts) {
+  return { x: readReal(cur, opts), y: readReal(cur, opts), z: readReal(cur, opts), w: readReal(cur, opts) };
 }
 
 // FIntPoint: 2 × int32.
@@ -498,10 +578,10 @@ export function readFIntPointBinary(cur) {
 }
 
 // FBox: FVector Min + FVector Max + uint8 bIsValid (49 bytes in UE5).
-export function readFBoxBinary(cur) {
+export function readFBoxBinary(cur, opts) {
   return {
-    min: readFVectorBinary(cur),
-    max: readFVectorBinary(cur),
+    min: readFVectorBinary(cur, opts),
+    max: readFVectorBinary(cur, opts),
     isValid: cur.readUInt8() !== 0,
   };
 }
@@ -526,25 +606,25 @@ function takeXYZ(fields) {
 // ── Struct handlers — dispatch on native-binary flag then fall back ───
 
 function handleFVector(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFVectorBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFVectorBinary(cur, opts);
   const fields = readTaggedStructFields(cur, tag, names, opts);
   return takeXYZ(fields);
 }
 
 function handleFRotator(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFRotatorBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFRotatorBinary(cur, opts);
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
   return { pitch: f.Pitch ?? 0, yaw: f.Yaw ?? 0, roll: f.Roll ?? 0 };
 }
 
 function handleFQuat(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFQuatBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFQuatBinary(cur, opts);
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
   return { x: f.X ?? 0, y: f.Y ?? 0, z: f.Z ?? 0, w: f.W ?? 0 };
 }
 
 function handleFTransform(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFTransformBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFTransformBinary(cur, opts);
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
   return {
     rotation: f.Rotation ?? null,
@@ -566,9 +646,7 @@ function handleFColor(cur, tag, names, opts) {
 }
 
 function handleFGuid(cur, tag, names, opts) {
-  // Legacy tags have no native-serialization flag. FGuid still serializes its
-  // four uint32 words natively; preserve the existing raw-byte hex contract.
-  if (opts.legacyPropertyTags || (tag.flags & HAS_BINARY_NATIVE)) return readFGuidBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFGuidBinary(cur);
   // Very rare — FGuid is almost always native-serialized. Fall back to
   // tagged stream with A/B/C/D uint32 fields.
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
@@ -580,13 +658,13 @@ function handleFGuid(cur, tag, names, opts) {
 }
 
 function handleFVector2D(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFVector2DBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFVector2DBinary(cur, opts);
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
   return { x: f.X ?? 0, y: f.Y ?? 0 };
 }
 
 function handleFVector4(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFVector4Binary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFVector4Binary(cur, opts);
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
   return { x: f.X ?? 0, y: f.Y ?? 0, z: f.Z ?? 0, w: f.W ?? 0 };
 }
@@ -598,7 +676,7 @@ function handleFIntPoint(cur, tag, names, opts) {
 }
 
 function handleFBox(cur, tag, names, opts) {
-  if (tag.flags & HAS_BINARY_NATIVE) return readFBoxBinary(cur);
+  if (tag.flags & HAS_BINARY_NATIVE) return readFBoxBinary(cur, opts);
   const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
   return { min: f.Min ?? null, max: f.Max ?? null, isValid: f.IsValid ?? false };
 }
@@ -682,13 +760,14 @@ function makeMaterialInputHandler(readConstant, fallbackConstant) {
     }
     const base = readFExpressionInputBinary(cur, names, opts);
     const useConstant = cur.readInt32() !== 0;
-    const constant = readConstant(cur);
+    const constant = readConstant(cur, tag.size);
     return { ...base, useConstant, constant };
   };
 }
 
 const handleFColorMaterialInput = makeMaterialInputHandler(
-  (cur) => ({ r: cur.readFloat(), g: cur.readFloat(), b: cur.readFloat(), a: cur.readFloat() }),
+  // The constant was an FColor (4 bytes, 44 in all) before it became an FLinearColor.
+  (cur, size) => (size === 44 ? readFColorBinary(cur) : readFLinearColorBinary(cur)),
   () => ({ r: 0, g: 0, b: 0, a: 0 }),
 );
 const handleFScalarMaterialInput = makeMaterialInputHandler(
@@ -770,11 +849,31 @@ function handleFGameplayTagContainer(cur, tag, names, opts) {
 
 const softPathTables = new WeakMap();
 
+const UE4_ADDED_SOFT_OBJECT_PATH = 514;
+const UE5_FSOFTOBJECTPATH_REMOVE_ASSET_PATH_FNAMES = 1007;
+
+function joinTopLevelAssetPath(pkg, asset) {
+  if (pkg === 'None') return null;
+  return asset === 'None' ? pkg : pkg + '.' + asset;
+}
+
+/**
+ * A soft path stored in place, for packages without a soft path table: one
+ * string before UE 4.18, then a path FName, then package and asset FNames for
+ * the single version (1007) before the table.
+ */
+function readInlineSoftReference(cur, names, opts) {
+  const { fileVersionUE4: ue4, fileVersionUE5: ue5 } = opts.summary ?? {};
+  if (ue4 > 0 && ue4 < UE4_ADDED_SOFT_OBJECT_PATH) return { assetPath: cur.readFString() || null, subPath: '' };
+  const first = readFNameAtCursor(cur, names);
+  const assetPath = ue5 >= UE5_FSOFTOBJECTPATH_REMOVE_ASSET_PATH_FNAMES
+    ? joinTopLevelAssetPath(first, readFNameAtCursor(cur, names)) : first;
+  return { assetPath, subPath: cur.readFString() };
+}
+
 function readSoftReference(cur, names, opts) {
   const summary = opts.summary;
-  if (!summary?.softObjectPathsCount) {
-    return { assetPath: readFNameAtCursor(cur, names), subPath: cur.readFString() };
-  }
+  if (!summary?.softObjectPathsCount) return readInlineSoftReference(cur, names, opts);
   const index = cur.readInt32();
   if (!opts.buf || index < 0 || index >= summary.softObjectPathsCount ||
       summary.softObjectPathsCount > INT_MAX_ELEMENTS) throw new Error('Invalid soft reference index');
@@ -796,7 +895,7 @@ function readSoftReference(cur, names, opts) {
       if (pkg.startsWith('[bad-') || asset.startsWith('[bad-') || /[^\x00-\x7f]/u.test(subPath)) {
         throw new Error('Unsupported soft reference table entry');
       }
-      paths.push({ assetPath: pkg === 'None' ? null : (asset === 'None' ? pkg : pkg + '.' + asset), subPath });
+      paths.push({ assetPath: joinTopLevelAssetPath(pkg, asset), subPath });
     }
     softPathTables.set(opts.buf, paths);
   }
@@ -804,23 +903,101 @@ function readSoftReference(cur, names, opts) {
 }
 
 function handleFSoftObjectPath(cur, tag, names, opts) {
-  // UE 5.1+: FName AssetPath + FString SubPathString. The outer property
-  // may appear as StructProperty<SoftObjectPath>, or as SoftObjectProperty
-  // redirected here from dispatch.
-  // Both serialized forms observed as native binary (flag 0x08), but we
-  // also accept the tagged fallback.
-  if (!(tag.flags & HAS_BINARY_NATIVE) && tag.type === 'StructProperty') {
+  // The property is a SoftObjectProperty, or a struct that holds the same
+  // path (FSoftObjectPath, FSoftClassPath). Both write the same bytes.
+  if (tag.type === 'StructProperty' && !(tag.flags & HAS_BINARY_NATIVE)) {
     const f = readTaggedStructFields(cur, tag, names, opts).properties || {};
     return { assetPath: f.AssetPath ?? null, subPath: f.SubPathString ?? '' };
   }
-  if (opts.summary?.softObjectPathsCount && tag.type !== 'StructProperty') {
-    return readSoftReference(cur, names, opts);
-  }
-  const assetPath = readFNameAtCursor(cur, names);
-  // SubPath is an FString (int32 length + chars). Guard against empty.
-  const subPath = cur.remaining() >= 4 ? cur.readFString() : '';
-  return { assetPath, subPath };
+  return readSoftReference(cur, names, opts);
 }
+
+// ── Small native structs ─────────────────────────────────────────────
+
+/** A struct with one native layout and no tagged form worth normalising. */
+function nativeOnly(read) {
+  return (cur, tag, names, opts) => (tag.flags & HAS_BINARY_NATIVE
+    ? read(cur, names, { ...opts, valueEnd: cur.tell() + tag.size }) : readTaggedStructFields(cur, tag, names, opts).properties);
+}
+
+const xyzw = 'xyzw';
+function vectorOf(count, readComponent) {
+  return nativeOnly(cur => Object.fromEntries(
+    [...xyzw.slice(0, count)].map(axis => [axis, readComponent(cur)]),
+  ));
+}
+
+/** TPerPlatformProperty: bool cooked, default value, then platform overrides. */
+function perPlatform(readValue) {
+  return nativeOnly((cur, names) => {
+    const cooked = cur.readInt32() !== 0;
+    const value = { default: readValue(cur) };
+    if (cooked) return value;
+    const count = cur.readInt32();
+    if (count < 0 || count > 64) throw new Error('implausible platform override count');
+    const overrides = {};
+    for (let i = 0; i < count; i++) {
+      const platform = readKnownFName(cur, names);
+      overrides[platform] = readValue(cur);
+    }
+    return count ? { ...value, perPlatform: overrides } : value;
+  });
+}
+
+const RANGE_BOUND_TYPES = ['exclusive', 'inclusive', 'open'];
+function readFrameBound(cur) {
+  const type = RANGE_BOUND_TYPES[cur.readUInt8()];
+  if (!type) throw new Error('unknown range bound type');
+  return { type, frame: cur.readInt32() };
+}
+
+function readRichCurveKey(cur) {
+  return {
+    interpMode: cur.readUInt8(), tangentMode: cur.readUInt8(), tangentWeightMode: cur.readUInt8(),
+    time: cur.readFloat(), value: cur.readFloat(),
+    arriveTangent: cur.readFloat(), arriveTangentWeight: cur.readFloat(),
+    leaveTangent: cur.readFloat(), leaveTangentWeight: cur.readFloat(),
+  };
+}
+
+/**
+ * FMovieSceneFloatChannel / FMovieSceneDoubleChannel::Serialize: extrapolation
+ * modes, key times, key values, the default, tick resolution, and an
+ * editor-only show-curve flag on newer packages.
+ */
+function movieSceneChannel(readValue, valueSize, elementSize) {
+  return nativeOnly((cur, _names, opts) => {
+    const preInfinity = cur.readUInt8();
+    const postInfinity = cur.readUInt8();
+    const bulkCount = expectedSize => {
+      const size = cur.readInt32();
+      const count = cur.readInt32();
+      if (size !== expectedSize || count < 0 || count * size > cur.remaining()) throw new Error('unexpected channel key array');
+      return count;
+    };
+    const frames = Array.from({ length: bulkCount(4) }, () => cur.readInt32());
+    const keyCount = bulkCount(elementSize);
+    if (keyCount !== frames.length) throw new Error('channel times and values differ in number');
+    const keys = frames.map(frame => {
+      const start = cur.tell();
+      const key = { frame, value: readValue(cur),
+        arriveTangent: cur.readFloat(), leaveTangent: cur.readFloat(),
+        arriveTangentWeight: cur.readFloat(), leaveTangentWeight: cur.readFloat(), tangentWeightMode: cur.readUInt8() };
+      cur.seek(start + valueSize + 20);
+      key.interpMode = cur.readUInt8();
+      key.tangentMode = cur.readUInt8();
+      cur.seek(start + elementSize);
+      return key;
+    });
+    const channel = { preInfinity, postInfinity, keys, default: readValue(cur) };
+    if (cur.readInt32() === 0) channel.default = null;
+    channel.tickResolution = readFrameRate(cur);
+    if (cur.tell() < opts.valueEnd) channel.showCurve = cur.readInt32() !== 0;
+    return channel;
+  });
+}
+
+const readFrameRate = cur => ({ numerator: cur.readInt32(), denominator: cur.readInt32() });
 
 // ── Registry export ──────────────────────────────────────────────────
 
@@ -857,11 +1034,30 @@ export function buildStructHandlers() {
     ['/Script/Engine.Vector2MaterialInput', handleFVector2MaterialInput],
     ['/Script/Engine.MaterialAttributesInput', handleFMaterialAttributesInput],
     ['/Script/Engine.BodyInstance', handleFBodyInstance],
+    ['/Script/CoreUObject.IntVector', vectorOf(3, cur => cur.readInt32())],
+    ['/Script/CoreUObject.IntVector2', vectorOf(2, cur => cur.readInt32())],
+    ['/Script/CoreUObject.IntVector4', vectorOf(4, cur => cur.readInt32())],
+    ['/Script/CoreUObject.Vector2f', vectorOf(2, cur => cur.readFloat())],
+    ['/Script/CoreUObject.Vector3f', vectorOf(3, cur => cur.readFloat())],
+    ['/Script/CoreUObject.Vector4f', vectorOf(4, cur => cur.readFloat())],
+    ['/Script/MovieScene.MovieSceneFrameRange', nativeOnly(cur => ({ lower: readFrameBound(cur), upper: readFrameBound(cur) }))],
+    ['/Script/MovieScene.MovieSceneFloatChannel', movieSceneChannel(cur => cur.readFloat(), 4, 28)],
+    ['/Script/MovieScene.MovieSceneDoubleChannel', movieSceneChannel(cur => cur.readDouble(), 8, 32)],
+    ['/Script/Engine.RichCurveKey', nativeOnly(readRichCurveKey)],
+    ['/Script/Engine.EdGraphPinType', nativeOnly((cur, names, opts) => readEdGraphPinType(cur, names, opts))],
   ]);
+  for (const [name, read] of [
+    ['PerPlatformInt', cur => cur.readInt32()], ['PerPlatformFloat', cur => cur.readFloat()],
+    ['PerPlatformBool', cur => cur.readInt32() !== 0], ['PerPlatformFrameRate', readFrameRate],
+  ]) {
+    // These structs moved from Engine to CoreUObject.
+    handlers.set('/Script/CoreUObject.' + name, perPlatform(read));
+    handlers.set('/Script/Engine.' + name, perPlatform(read));
+  }
   // Unqualified callers and older tags can use a leaf only while it is unique.
   for (const [path, handler] of [...handlers]) {
     const name = path.slice(path.lastIndexOf('.') + 1);
-    handlers.set(name, handlers.has(name) ? null : handler);
+    handlers.set(name, handlers.has(name) && !name.startsWith('PerPlatform') ? null : handler);
   }
   return handlers;
 }

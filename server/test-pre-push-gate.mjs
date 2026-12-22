@@ -76,6 +76,9 @@ t.assert(
   staleRun.stdout,
 );
 
+const partial = runParser(JSON.stringify({ ...JSON.parse(allSync), missingProjects: [{ alias: 'gone', uprojectPath: 'path/to/Gone.uproject', verdict: 'PROJECT-MISSING' }] }));
+t.assert(partial.status === 0 && /gone.*not checked/.test(partial.stdout), 'reader names a listed project that was not checked', partial.stdout);
+
 const neverBuilt = JSON.stringify({
   version: 1, profile: 'smoke', exitCode: 1,
   targets: [{ uprojectPath: 'path/to/SecondProject.uproject', alias: 'second', verdict: 'NEEDS-BUILD', reason: 'Source synced but DLL not built', contentIdentical: null, dllExists: false, editors: [], mcpPointsHere: false }],

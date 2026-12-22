@@ -167,6 +167,27 @@ namespace UEMCP
 			FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UEMCP"), TEXT("Captures"), FileName));
 	}
 
+	bool ConfineOutputPathToProject(const FString& Candidate, FString& OutAbsolutePath, FString& OutError)
+	{
+		FString Full = FPaths::ConvertRelativePathToFull(Candidate);
+		FPaths::NormalizeFilename(Full);
+		FPaths::CollapseRelativeDirectories(Full);
+
+		FString ProjectRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+		FPaths::NormalizeDirectoryName(ProjectRoot);
+		if (!ProjectRoot.EndsWith(TEXT("/")))
+		{
+			ProjectRoot += TEXT("/");
+		}
+		if (!Full.StartsWith(ProjectRoot, ESearchCase::IgnoreCase))
+		{
+			OutError = FString::Printf(TEXT("Capture output path '%s' resolves outside the project directory '%s'"), *Full, *ProjectRoot);
+			return false;
+		}
+		OutAbsolutePath = Full;
+		return true;
+	}
+
 	bool ResolveCaptureOutputPath(const FString& Requested, const FString& DefaultStem, FString& OutAbsolutePath, FString& OutError)
 	{
 		FString Candidate;
@@ -186,23 +207,7 @@ namespace UEMCP
 		{
 			Candidate += TEXT(".png");
 		}
-		FString Full = FPaths::ConvertRelativePathToFull(Candidate);
-		FPaths::NormalizeFilename(Full);
-		FPaths::CollapseRelativeDirectories(Full);
-
-		FString ProjectRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
-		FPaths::NormalizeDirectoryName(ProjectRoot);
-		if (!ProjectRoot.EndsWith(TEXT("/")))
-		{
-			ProjectRoot += TEXT("/");
-		}
-		if (!Full.StartsWith(ProjectRoot, ESearchCase::IgnoreCase))
-		{
-			OutError = FString::Printf(TEXT("Capture output path '%s' resolves outside the project directory '%s'"), *Full, *ProjectRoot);
-			return false;
-		}
-		OutAbsolutePath = Full;
-		return true;
+		return ConfineOutputPathToProject(Candidate, OutAbsolutePath, OutError);
 	}
 
 	bool CaptureWidgetToPng(

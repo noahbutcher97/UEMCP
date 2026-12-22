@@ -3,9 +3,10 @@
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { basename, dirname, extname } from 'node:path';
+import { dirname, extname } from 'node:path';
 import { evaluateLiveSmokeGate } from './live-smoke-harness.mjs';
 import { readProjectTargets } from './project-targets.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const EXCLUDED = new Set(['live-smoke-harness.mjs']);
@@ -188,11 +189,7 @@ export function runLiveSmokeSuite({
   return { exitCode: failed > 0 ? 1 : 0, skipped: false, results };
 }
 
-function isMain() {
-  return basename(process.argv[1] || '') === basename(fileURLToPath(import.meta.url));
-}
-
-if (isMain()) {
+if (isCliEntry(import.meta.url)) {
   const result = runLiveSmokeSuite();
   process.exit(result.exitCode);
 }

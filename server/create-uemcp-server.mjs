@@ -34,7 +34,8 @@ import {
   dispatcherFor,
 } from './tool-dispatch.mjs';
 import { listEditorProcesses } from './editor-processes.mjs';
-import { clampWaitTimeout, createEditorProbe, readinessHint, waitForEditorReady } from './editor-readiness.mjs';
+import { captureServerBuild } from './server-build.mjs';
+import { clampWaitTimeout, createEditorProbe, readinessHint, remainingLivePrerequisite, waitForEditorReady } from './editor-readiness.mjs';
 import { registerProjectCodenames } from './project-hygiene.mjs';
 import {
   ATTACH_PROJECT_INPUT_SHAPE,
@@ -207,6 +208,12 @@ function createConfig(env = {}) {
   };
 }
 
+/** Tool docs name error codes, so the text carries the code when the message doesn't. */
+function errorCodeSuffix(err) {
+  if (typeof err.code !== 'string' || String(err.message).includes(err.code)) return '';
+  return ` [${err.code}]`;
+}
+
 function structuredResult(payload) {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -279,18 +286,25 @@ function makeLogger(server, stderr) {
   };
 }
 
+/**
+ * Refuse arguments a tool doesn't declare. Zod drops them silently by default,
+ * so a misspelled filter used to widen the query without any sign of it.
+ */
+function strictArguments(shape, message) {
+  if (message) return z.object(shape).strict(message);
+  const names = Object.keys(shape);
+  const accepted = names.length ? `Accepted arguments: ${names.join(', ')}` : 'This tool takes no arguments';
+  const errorMap = (issue, ctx) => ({ message: issue.code === z.ZodIssueCode.unrecognized_keys
+    ? `Unknown argument: ${issue.keys.join(', ')}. ${accepted}` : ctx.defaultError });
+  return z.object(shape, { errorMap }).strict();
+}
+
 function buildOfflineSchemaShape(def) {
-  const shape = buildZodSchema(def.params);
-  return def.strict_arguments ? z.object(shape).strict() : shape;
+  return strictArguments(buildZodSchema(def.params));
 }
 
 function buildTcpSchemaShape(def) {
-  if (def.unknownArgumentMessage) return z.object(def.schema).strict(def.unknownArgumentMessage);
-  const shape = {};
-  for (const [paramName, zodField] of Object.entries(def.schema)) {
-    shape[paramName] = zodField;
-  }
-  return shape;
+  return strictArguments(def.schema, def.unknownArgumentMessage);
 }
 
 function registerToolGroup(server, toolsetManager, projectContext, log, dispatchRegistry, toolsetName, label, defs, schemaBuilder, executor) {
@@ -332,7 +346,7 @@ function registerToolGroup(server, toolsetManager, projectContext, log, dispatch
             return structuredResult({ ok: false, code: err.code, message: err.message });
           }
           return {
-            content: [{ type: 'text', text: `Error in ${name}: ${err.message}` }],
+            content: [{ type: 'text', text: `Error in ${name}: ${err.message}${errorCodeSuffix(err)}` }],
             isError: true,
           };
         }
@@ -396,6 +410,7 @@ export async function createUemcpServer(options = {}) {
     tcpCommandFn: options.tcpCommandFn,
     httpCommandFn: options.httpCommandFn,
   });
+  const describeServerBuild = captureServerBuild(REPO_ROOT);
   const toolIndex = new ToolIndex();
   const toolsetManager = new ToolsetManager(connectionManager, toolIndex, {
     sendToolListChanged: () => server.server.sendToolListChanged(),
@@ -543,9 +558,31 @@ export async function createUemcpServer(options = {}) {
     }
   }
 
+  // The project's ports can change after attachment. Pick them up before a
+  // probe, so it doesn't answer for whichever editor holds the old pair.
+  function reloadProjectTransport() {
+    if (!connectionManager.reloadProjectTransport()) return false;
+    projectContext.invalidateTransportReadiness();
+    return true;
+  }
+
+  function transportWarning() {
+    const drift = connectionManager.detectTransportDrift();
+    if (!drift) return {};
+    return {
+      transportWarning: {
+        code: 'PROJECT_TRANSPORT_CHANGED',
+        message: "The attached project's port settings changed after this session read them. "
+          + 'Call connection_info with force_reconnect: true to use the current settings.',
+        ...drift,
+      },
+    };
+  }
+
   async function refreshEditorReadinessForConnectionInfo(forceReconnect) {
     if (!forceReconnect) return currentEditorDiagnostic();
 
+    reloadProjectTransport();
     await connectionManager.probeActiveLayers();
 
     if (projectContext.identity) {
@@ -581,6 +618,7 @@ export async function createUemcpServer(options = {}) {
     },
     async ({ timeout_ms }) => {
       const timeoutMs = clampWaitTimeout(timeout_ms);
+      reloadProjectTransport();
       const attachedUproject = projectContext.snapshot()?.identity?.uprojectPath || null;
       // Snapshot once: waitForEditorReady only classifies the process phase
       // at the start of the wait, not per retry. inspectEditorProcesses()
@@ -596,18 +634,26 @@ export async function createUemcpServer(options = {}) {
         // EN-25: a listener that answers for another project is not readiness.
         attachedUproject,
       });
-      const outcome = await waitForEditorReady({
+      const generation = connectionManager.getAttachmentGeneration();
+      let outcome = await waitForEditorReady({
         listProcesses: () => editorProcesses,
         attachedUproject,
         probe,
         timeoutMs,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       });
+      // Another call can attach a project or adopt new ports during the wait.
+      // This answer is then about an editor the session no longer uses.
+      if (generation !== connectionManager.getAttachmentGeneration()) {
+        outcome = { ...outcome, ready: false, phase: 'attachment_changed', editor: null };
+      }
+      const nextStep = outcome.ready ? remainingLivePrerequisite(projectContext) : null;
       return managementResult({
         ok: true,
         effective_timeout_ms: timeoutMs,
         ...outcome,
-        hint: readinessHint(outcome),
+        hint: readinessHint({ ...outcome, next_step: nextStep }),
+        next_step: nextStep,
       });
     }
   );
@@ -634,7 +680,9 @@ export async function createUemcpServer(options = {}) {
         projectRoot: connectionManager.resolvedProjectRoot || '(not set)',
         projectContext: projectSnapshot,
         targetAttachment: projectSnapshot.identity?.targetAttachment || null,
+        server: describeServerBuild(),
         transportConfiguration: connectionManager.projectTransport,
+        ...transportWarning(),
         identityMismatch,
         ...(identityMismatch ? {
           identityMismatchPaths: {

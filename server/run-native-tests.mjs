@@ -23,6 +23,7 @@ import { readProjectTargets } from './project-targets.mjs';
 import { iniPort, TRANSPORT_FILES } from './project-transport.mjs';
 import { unattendedPrivacyArg } from './prepare-fixture-host.mjs';
 import { configureFailureEvidence, prepareFailureEvidence, recordNativeFailure, recordNativeLaunch } from './native-failure-evidence.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -372,7 +373,6 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
   }
 }
 
-const invokedPath = process.argv[1] ? resolve(process.argv[1]) : null;
-if (invokedPath === fileURLToPath(import.meta.url)) {
+if (isCliEntry(import.meta.url)) {
   main(process.argv.slice(2)).then(code => process.exit(code), err => { console.error(`[ERROR] ${err.message}`); process.exit(err.exitCode ?? 2); });
 }

@@ -29,7 +29,7 @@ function guidProperty(version, value, { tagged = false } = {}) {
   return Buffer.concat([
     fn('NodeGuid'), fn('StructProperty'),
     ...(legacy
-      ? [i32(bytes.length), i32(0), fn('Guid'), Buffer.alloc(16), Buffer.from([0])]
+      ? [i32(bytes.length), i32(0), fn('Guid'), Buffer.alloc(16), Buffer.alloc(version >= 1011 ? 2 : 1)]
       : [i32(1), fn('Guid'), i32(0), i32(bytes.length), Buffer.from([tagged ? 0 : 8])]),
     bytes, fn('None'),
   ]);
@@ -55,7 +55,7 @@ function nodeBytes(version, index, splitPins = false) {
       pin(childId, 'Vector_X', 'real', { links: [sourcePin], parent: ref(3, pinIds[index]), flags: 8, stored: '7' })]
     : [pin(pinIds[index], 'Link', splitPins ? 'real' : 'None', { links: [splitPins ? ref(3, childId) : sourcePin] })];
   return Buffer.concat([
-    ...(version >= 1012 ? [Buffer.from([0])] : []), guidProperty(version, nodeIds[index]),
+    ...(version >= 1011 ? [Buffer.from([0])] : []), guidProperty(version, nodeIds[index]),
     i32(0), i32(pins.length), ...pins,
   ]);
 }
@@ -94,7 +94,7 @@ function packageBytes(version, { duplicateNames = false, nodeClass = 'K2Node_Kno
     row.push(i32(0), i32(0), i32(0), i32(0), i32(-1), i32(0), i32(0), i32(0), i32(0));
     if (version >= 1010) {
       const prefix = isNode ? scriptPrefixSize : 0;
-      const tagSize = isNode ? guidProperty(version, nodeIds[index - 1]).length + (version >= 1012 ? 1 : 0) : 0;
+      const tagSize = isNode ? guidProperty(version, nodeIds[index - 1]).length + (version >= 1011 ? 1 : 0) : 0;
       row.push(i64(prefix), i64(prefix ? prefix + tagSize : 0));
     }
     body.copy(buf, offset);
@@ -140,7 +140,7 @@ for (const version of [1004, 1011, 1012]) {
   const stream = guidProperty(version, nodeIds[0]);
   const tag = readPropertyTag(new Cursor(stream), names, layout(version));
   t.assert(tag.typeParams[0]?.name === 'Guid', `${version}: Guid struct identity retained`);
-  const buf = Buffer.concat([...(version >= 1012 ? [Buffer.from([0])] : []), stream]);
+  const buf = Buffer.concat([...(version >= 1011 ? [Buffer.from([0])] : []), stream]);
   const result = readExportProperties(buf, { serialOffset: 0, serialSize: buf.length }, names,
     { ...layout(version), structHandlers: buildStructHandlers() });
   t.assert(result.nodeGuid === nodeIds[0], `${version}: public node identity retains word order`);
@@ -153,15 +153,23 @@ const taggedResult = readExportProperties(tagged, { serialOffset: 0, serialSize:
 t.assert(taggedResult.nodeGuid === nodeIds[1], 'tagged A/B/C/D node GUID uses canonical word order');
 t.assert(taggedResult.properties.NodeGuid === nodeIds[1].toLowerCase(), 'modern non-native Guid still decodes tagged A/B/C/D fields');
 
-// Retaining legacy StructName must not enable modern flag-based handlers for
-// other native layouts: the missing flag would turn (1,2,3) into (0,0,0).
+// A legacy tag has no native flag. Trusting its absence would turn (1,2,3) into
+// (0,0,0); the declared size shows which layout the bytes use.
 const vectorValue = Buffer.alloc(24);
 [1, 2, 3].forEach((v, index) => vectorValue.writeDoubleLE(v, index * 8));
 const vector = Buffer.concat([fn('Location'), fn('StructProperty'), i32(24), i32(0),
   fn('Vector'), Buffer.alloc(16), Buffer.from([0]), vectorValue, fn('None')]);
 const vectorResult = readExportProperties(vector, { serialOffset: 0, serialSize: vector.length }, names,
   { ...layout(1004), structHandlers: buildStructHandlers() });
-t.assert(JSON.stringify(vectorResult.properties.Location) === '{}', 'legacy Vector retains fallback instead of fabricating zero coordinates');
+t.assert(JSON.stringify(vectorResult.properties.Location) === '{"x":1,"y":2,"z":3}', 'legacy double Vector decodes its three components');
+const floatVector = Buffer.concat([fn('Location'), fn('StructProperty'), i32(12), i32(0),
+  fn('Vector'), Buffer.alloc(16), Buffer.from([0]), ...[1, 2, 3].map(v => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; }), fn('None')]);
+const floatResult = readExportProperties(floatVector, { serialOffset: 0, serialSize: floatVector.length }, names,
+  { ...layout(1003), structHandlers: buildStructHandlers() });
+t.assert(JSON.stringify(floatResult.properties.Location) === '{"x":1,"y":2,"z":3}', 'a Vector saved before large world coordinates reads as floats');
+const oddResult = readExportProperties(floatVector, { serialOffset: 0, serialSize: floatVector.length }, names,
+  { ...layout(1004), structHandlers: buildStructHandlers() });
+t.assert(oddResult.properties.Location.unsupported === true, 'a Vector whose size fits no known layout is refused');
 
 const prefix = 'uemcp-legacy-topology-';
 const root = createCanonicalScratchRoot(prefix);
@@ -180,12 +188,12 @@ try {
     t.assert(shown.node.node_guid === nodeIds[0] && shown.node.pins[0]?.pin_id === pinIds[0] && !shown.live_pin_lookup,
       `${version}: discovered export reads matching saved pin data without an editor`);
     const expectedNodes = Object.fromEntries(nodeIds.map((id, index) => [id, {
-      class_name: 'K2Node_Knot', pins: { [pinIds[index]]: {
-        name: 'Link', direction: index === 0 ? 'EGPD_Output' : 'EGPD_Input',
+      export_index: index + 2, class_name: 'K2Node_Knot', pins: { [pinIds[index]]: {
+        name: 'Link', direction: index === 0 ? 'EGPD_Output' : 'EGPD_Input', category: 'None',
         linked_to: [{ node_guid: nodeIds[1 - index], pin_id: pinIds[1 - index] }],
       } },
     }]));
-    t.assert(JSON.stringify(result.graphs) === JSON.stringify({ EventGraph: { nodes: expectedNodes } }),
+    t.assert(JSON.stringify(result.graphs) === JSON.stringify({ EventGraph: { export_index: 1, nodes: expectedNodes, unreadable_nodes: [] } }),
       `${version}: exact graph membership, GUIDs, pins and edges through public extractor`, JSON.stringify(result.graphs));
   }
   const ambiguousPath = '/Game/Duplicate';

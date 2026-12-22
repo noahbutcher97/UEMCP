@@ -4,6 +4,7 @@
 docs/specs/*.md text eol=lf
 docs/README.md text eol=lf
 server/build-deployment-cli.mjs text eol=lf
+server/cli-entry.mjs text eol=lf
 server/deploy-uemcp.mjs text eol=lf
 server/deployment/*.mjs text eol=lf
 server/deployment/adapters/*.mjs text eol=lf

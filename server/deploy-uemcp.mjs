@@ -4,7 +4,7 @@ import * as fsPromises from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { exitCodeForOutcome } from './deployment/contracts.mjs';
 import { createClaudeAdapter } from './deployment/adapters/claude.mjs';
@@ -23,6 +23,7 @@ import { createProcessRunner } from './deployment/process-runner.mjs';
 import { inspectSourceProvenance } from './deployment/source-provenance.mjs';
 import { createTargetDomain } from './deployment/target-domain.mjs';
 import { resolveWindowsKnownFolders } from './deployment/windows-native.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const HELP = `UEMCP deployment machine interface
 
@@ -340,8 +341,7 @@ export async function runCli(argv, {
   }
 }
 
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : null;
-if (invokedPath === import.meta.url) {
+if (isCliEntry(import.meta.url)) {
   process.exitCode = await runCli(process.argv.slice(2));
 }
 

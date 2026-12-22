@@ -2,6 +2,7 @@
 #include "ActorHandlers.h"
 
 #include "ActorLookupHelper.h"
+#include "AssetEditorCapture.h"
 #include "BlueprintLookupHelper.h"
 #include "HandlerCommon.h"
 #include "MCPCommandRegistry.h"
@@ -713,6 +714,22 @@ namespace UEMCP
 			{
 				FilePath += TEXT(".png");
 			}
+			// Relative paths resolve under ProjectDir; otherwise FFileHelper writes
+			// them relative to the editor's working directory (typically
+			// Engine/Binaries/Win64). The path is checked before the viewport so a
+			// refused path is refused in every editor state.
+			if (FPaths::IsRelative(FilePath))
+			{
+				FilePath = FPaths::Combine(FPaths::ProjectDir(), FilePath);
+			}
+			FString PathError;
+			FString ResolvedPath;
+			if (!ConfineOutputPathToProject(FilePath, ResolvedPath, PathError))
+			{
+				BuildErrorResponse(OutResponse, PathError, TEXT("CAPTURE_PATH_OUTSIDE_PROJECT"));
+				return;
+			}
+			FilePath = ResolvedPath;
 
 			if (!GEditor || !GEditor->GetActiveViewport())
 			{
@@ -744,15 +761,6 @@ namespace UEMCP
 				return;
 			}
 
-			// Relative paths must be resolved under ProjectDir or FFileHelper writes
-			// them relative to the editor's working directory (typically
-			// Engine/Binaries/Win64), surfacing as a "silent file-write" from the
-			// caller's POV. Returning the resolved absolute path tells the caller
-			// where the file actually landed.
-			if (FPaths::IsRelative(FilePath))
-			{
-				FilePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), FilePath);
-			}
 			if (!FFileHelper::SaveArrayToFile(CompressedPng, *FilePath))
 			{
 				BuildErrorResponse(OutResponse,

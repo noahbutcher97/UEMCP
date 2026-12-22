@@ -213,7 +213,8 @@ function errorShape(err) {
  * @param {{ready: boolean, phase: string}} outcome
  * @returns {string}
  */
-export function readinessHint({ ready, phase }) {
+export function readinessHint({ ready, phase, next_step: nextStep }) {
+  if (ready && nextStep) return `Editor is ready. ${nextStep.reason}`;
   if (ready) return 'Editor is ready; live tools can be used.';
   switch (phase) {
     case 'no_editor_process':
@@ -222,9 +223,42 @@ export function readinessHint({ ready, phase }) {
       return 'An editor is running, but for a different project than the attached one. Waiting cannot succeed — launch this project, or attach the one already open.';
     case 'identity_mismatch':
       return 'A listener answered on the UEMCP port, but it reports a different project than the attached one. Waiting cannot succeed — close that editor, or attach the project it already has open.';
+    case 'attachment_changed':
+      return 'The attached project or its ports changed during the wait, so this result is about the earlier editor. Call wait_for_editor again.';
     case 'transport_ready':
       return 'Listener is up but the world is still loading. Call wait_for_editor again to continue waiting.';
     default:
       return 'Editor is initializing. Call wait_for_editor again to continue waiting.';
   }
+}
+
+/**
+ * What a ready editor still needs before live tools will run. wait_for_editor
+ * answers for the listener only; the identity gate on live tools is separate.
+ *
+ * @param {{identity: object|null, editorIdentityState: string, transportOwnershipState: string, deployFreshnessState?: string}} context
+ * @returns {{tool: string, arguments: object, reason: string}|null} null when nothing is left to do
+ */
+export function remainingLivePrerequisite({ identity, editorIdentityState, transportOwnershipState, deployFreshnessState }) {
+  if (!identity) {
+    return {
+      tool: 'attach_project',
+      arguments: {},
+      reason: 'No project is attached yet: call attach_project before using live tools.',
+    };
+  }
+  if (editorIdentityState === 'verified' && transportOwnershipState === 'verified') {
+    if (deployFreshnessState !== 'stale') return null;
+    return {
+      tool: 'connection_info',
+      arguments: { force_reconnect: true },
+      reason: 'The project runs an older plugin build, so edits are refused with DEPLOY_STALE. '
+        + 'Sync and rebuild the plugin, relaunch the editor, then call connection_info with force_reconnect: true.',
+    };
+  }
+  return {
+    tool: 'connection_info',
+    arguments: { force_reconnect: true },
+    reason: 'Live tools still need the editor identity checked: call connection_info with force_reconnect: true first.',
+  };
 }

@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { build, version as esbuildVersion } from 'esbuild';
 
 import { canonicalJson, sha256Bytes, sha256Canonical } from './deployment/canonical-json.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const ARTIFACT_NAMES = Object.freeze([
   'deploy-uemcp.mjs',
@@ -236,8 +237,7 @@ export async function buildDeploymentCli({
   });
 }
 
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : null;
-if (invokedPath === import.meta.url) {
+if (isCliEntry(import.meta.url)) {
   const result = await buildDeploymentCli();
   process.stdout.write(`Built ${result.artifacts.length} deployment artifacts.\n`);
 }

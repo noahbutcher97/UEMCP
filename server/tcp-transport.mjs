@@ -16,6 +16,7 @@ const SAFE_DETAIL_FIELDS = Object.freeze([
   'maxBodyBytes',
   'timeoutMs',
   'timeoutKind',
+  'connected',
   'parserCategory',
   'nativeCode',
 ]);
@@ -65,12 +66,29 @@ function safeDetails(details) {
   return Object.freeze(result);
 }
 
+/**
+ * Say how far a timed-out call got. The editor answers one connection at a
+ * time and runs every command on its game thread, so a connection with no
+ * reply points at a busy editor, not a missing listener. The operating system
+ * completes the connection, so it is no proof that the plugin saw the call.
+ */
+function timeoutExplanation({ connected, bytesReceived, timeoutMs }) {
+  if (connected === undefined) return '';
+  const limit = `${timeoutMs}ms`;
+  if (!connected) return `: no connection was established within ${limit}.`;
+  if (bytesReceived > 0) return `: the reply started but did not finish within ${limit}.`;
+  return `: the connection was established but no reply arrived within ${limit}. `
+    + 'Its game thread may be busy (loading, long frames, a capture) or still running an earlier call. '
+    + 'The command may still finish, so check its effect before you repeat a write.';
+}
+
 export class TcpTransportError extends Error {
   constructor(code, port, details = {}) {
-    super(`TCP:${port} ${code}`);
+    const safe = safeDetails(details);
+    super(`TCP:${port} ${code}${code === 'RESPONSE_TIMEOUT' ? timeoutExplanation(safe) : ''}`);
     this.name = 'TcpTransportError';
     this.code = code;
-    this.details = safeDetails(details);
+    this.details = safe;
   }
 }
 

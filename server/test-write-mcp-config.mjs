@@ -4,11 +4,13 @@
 // repo template, so a wholesale write drops every unrelated MCP server the user
 // configured. These assertions pin that behaviour down.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
+  approvalNotice,
+  projectServerApproval,
   mergeMcpConfig,
   readPriorConfig,
   renderTemplate,
@@ -93,6 +95,42 @@ const TEMPLATE = JSON.stringify({
     t.assert(readPriorConfig(good)?.mcpServers?.other !== undefined, 'valid file parses');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── approval: setup reports it, and never grants it ───────────────
+{
+  const root = mkdtempSync(join(tmpdir(), 'uemcp-mcpcfg-'));
+  try {
+    const home = join(root, 'home');
+    const local = join(root, '.claude', 'settings.local.json');
+    const approval = () => projectServerApproval(root, { home, configDir: undefined });
+    const write = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(value)); };
+    t.assert(approval() === 'pending', 'no settings means approval is pending');
+    const notice = approvalNotice('pending', root);
+    t.assert(notice.includes('"enabledMcpjsonServers": ["uemcp"]') && notice.includes(local), 'the notice names the setting and its file');
+    t.assert(!existsSync(local), 'checking does not write an approval');
+    write(local, { enabledMcpjsonServers: ['other'] });
+    t.assert(approval() === 'pending', 'approval for another server does not count');
+    write(local, { enabledMcpjsonServers: ['uemcp'] });
+    t.assert(approval() === 'untrusted' && /trust/.test(approvalNotice('untrusted', root)), 'an approval in a folder the user has not trusted does not count yet');
+    const userSettings = join(home, '.claude', 'settings.json');
+    write(userSettings, { enabledMcpjsonServers: ['uemcp'] });
+    t.assert(approval() === 'approved', "an approval in the user's own settings needs no folder trust");
+    write(userSettings, {});
+    write(join(home, '.claude.json'), { projects: { [root]: { hasTrustDialogAccepted: true } } });
+    t.assert(approval() === 'approved' && approvalNotice('approved', root) === null, 'a saved approval in a trusted folder needs no notice');
+    write(userSettings, { enableAllProjectMcpServers: true });
+    write(local, { enableAllProjectMcpServers: false });
+    t.assert(approval() === 'pending', "a trusted folder's own setting overrides the user's");
+    write(userSettings, { disabledMcpjsonServers: ['uemcp'] });
+    write(local, { enabledMcpjsonServers: ['uemcp'] });
+    t.assert(approval() === 'disabled', 'a disabled server wins over an approval');
+    const configDir = join(root, 'config');
+    write(join(configDir, 'settings.json'), { enabledMcpjsonServers: ['uemcp'] });
+    t.assert(projectServerApproval(root, { home, configDir }) === 'approved', 'CLAUDE_CONFIG_DIR replaces the home settings');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }
 

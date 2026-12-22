@@ -5,6 +5,7 @@ import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { authoringVersions, packageIdentity, sha256, verifyOwnedFixture } from './owned-serialization.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const assetFile = 'Content/Serialization/BP_OwnedLink.uasset';
 const authorSources = ['server/fixtures/uemcp-fixture/Source/UEMCPFixture/AuthorSerializationFixtureCommandlet.cpp', 'server/fixtures/uemcp-fixture/Source/UEMCPFixture/AuthorSerializationFixtureCommandlet.h', 'plugin/UEMCP/Source/UEMCP/Private/Commandlets/EdgeOnlyBPSerializer.cpp', 'plugin/UEMCP/Source/UEMCP/Private/Commandlets/DumpBPGraphCommandlet.cpp'];
@@ -112,7 +113,7 @@ export async function finalizeOwnedSerialization({ version, hostRoot, oraclePath
     if (existsSync(scratchRoot)) rmSync(scratchRoot, { recursive: true });
   }
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntry(import.meta.url)) {
   const [version, hostRoot, oraclePath, engineRoot] = process.argv.slice(2);
   finalizeOwnedSerialization({ version, hostRoot, oraclePath, engineRoot }).then(result => process.stdout.write(JSON.stringify(result, null, 2) + '\n')).catch(error => { console.error(error.stack); process.exitCode = 1; });
 }

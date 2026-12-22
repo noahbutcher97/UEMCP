@@ -34,6 +34,7 @@ function routeOrdinaryPackage(error, ctx, kind) {
 export async function readPackageInspection(projectRoot, args, checkAttachment = () => {}) {
   if (args.max_pins !== undefined && (args.kind !== 'rigvm' || !Number.isInteger(args.max_pins) ||
       args.max_pins < 1 || args.max_pins > 4096)) throw new Error('max_pins requires rigvm and an integer from 1 to 4096.');
+  if (args.graph_path !== undefined && args.kind !== 'rigvm') throw new Error('graph_path requires rigvm.');
   let bytes;
   try {
     bytes = await readInspectionSource(projectRoot, args);

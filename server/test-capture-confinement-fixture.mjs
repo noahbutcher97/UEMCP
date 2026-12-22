@@ -17,7 +17,7 @@ const body = native.slice(native.indexOf('bool FUEMCPAssetEditorCaptureOutputPat
   native.indexOf('// AppendInlinePng', native.indexOf('bool FUEMCPAssetEditorCaptureOutputPathTest::RunTest')));
 const resolverSource = readFileSync(join(REPO_ROOT,
   'plugin/UEMCP/Source/UEMCP/Private/AssetEditorCapture.cpp'), 'utf8');
-const resolver = resolverSource.slice(resolverSource.indexOf('bool ResolveCaptureOutputPath('),
+const resolver = resolverSource.slice(resolverSource.indexOf('bool ConfineOutputPathToProject('),
   resolverSource.indexOf('bool CaptureWidgetToPng('));
 check('native escape derives from project parent and the actual Saved capture base', () => {
   assert.ok(body.includes('FPaths::GetPath(ProjectRoot) / TEXT("escape.png")'));
@@ -32,11 +32,11 @@ check('native fixture validates relative round trip and outside boundary before 
   assert.ok(body.indexOf('escape fixture is outside the project boundary') < body.indexOf('UEMCP::ResolveCaptureOutputPath(EscapingRelative'));
   assert.ok(body.includes('Capture path fixture: project=%s base=%s relative=%s outside=%s'));
 });
-check('resolver and all three dispatch checks use the verified relative escape', () => {
+check('resolver and all five dispatch checks refuse a path outside the project', () => {
   assert.ok(body.includes('UEMCP::ResolveCaptureOutputPath(EscapingRelative, TEXT("Stem"), Abs, Err)'));
   assert.equal((body.match(/SetStringField\(TEXT\("out_png"\), EscapingRelative\)/g) || []).length, 2);
   assert.equal((body.match(/SetStringField\(TEXT\("output_path"\), EscapingRelative\)/g) || []).length, 1);
-  assert.equal((body.match(/FString\(TEXT\("CAPTURE_PATH_OUTSIDE_PROJECT"\)\)/g) || []).length, 3);
+  assert.equal((body.match(/FString\(TEXT\("CAPTURE_PATH_OUTSIDE_PROJECT"\)\)/g) || []).length, 5);
 });
 check('native boundaries retain outside absolute rejection and allow normalized inside traversal', () => {
   for (const token of ['ResolveCaptureOutputPath(Outside,', 'ResolveCaptureOutputPath(PrefixSibling,',
@@ -48,6 +48,7 @@ check('production resolver still collapses traversal and requires a directory-de
   assert.ok(resolver.includes('ProjectRoot += TEXT("/")'));
   assert.ok(resolver.includes('!Full.StartsWith(ProjectRoot, ESearchCase::IgnoreCase)'));
   assert.ok(resolver.includes('resolves outside the project directory'));
+  assert.ok(resolver.includes('return ConfineOutputPathToProject(Candidate, OutAbsolutePath, OutError);'));
   assert.ok(resolver.indexOf('return false;') < resolver.indexOf('OutAbsolutePath = Full'));
 });
 

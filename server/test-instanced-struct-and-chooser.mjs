@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parsePropertyReadBuffer } from './offline-core.mjs';
 import { Cursor, readExportProperties, readPropertyTag } from './uasset-parser.mjs';
+import { handleMapProperty } from './uasset-structs.mjs';
 import { assembleRawChooser } from './raw-chooser-inspection.mjs';
 import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } from './test-helpers.mjs';
 import { readPackageInspection } from './raw-package-inspection.mjs';
@@ -36,8 +37,8 @@ function matchesVector(instance, components) {
 }
 t.assert(matchesVector(vector, observations.value) && matchesVector(items[0], observations.arrayFirst), 'standalone and array vectors match distinct native values');
 t.assert(payload.Count === observations.payloadCount && matchesVector(payload.Nested, observations.payloadNested), 'reflected wrapper retains its count and nested native vector');
-t.assert(items.length === 5 && items[1].unsupported && items[1].field_path === 'Values[1]' && items[2].type === null &&
-  items[3].value.FilePath === 'Authoring/After.txt', 'bounded unknown and empty instances preserve all later positions');
+t.assert(items.length === 5 && isDeepStrictEqual(items[1].value, { Count: 37, Nested: { type: '/Script/UEMCPFixture.UEMCPChooserInput', value: { Key: 'Inside' } } }) && items[2].type === null &&
+  items[3].value.FilePath === 'Authoring/After.txt', 'project struct, empty and later instances keep their positions');
 const boolColumn = parseAsset(tableBytes).properties.ColumnsStructs[1];
 t.assert(boolColumn.type === '/Script/Chooser.BoolColumn' && isDeepStrictEqual(boolColumn.value.InputValue, items[4]) &&
   items[4].type === '/Script/Chooser.BoolContextProperty' && isDeepStrictEqual(items[4].value.Binding.PropertyBindingChain, ['bEnabled']),
@@ -45,8 +46,8 @@ t.assert(boolColumn.type === '/Script/Chooser.BoolColumn' && isDeepStrictEqual(b
 t.assert(parsed.properties.Value.value.FilePath === 'Authoring/Inside.txt', 'standalone FFilePath reads its saved member');
 const values = parsed.properties.Values;
 t.assert(values[0].value.Path === 'Authoring/Start', 'array decodes a distinct FDirectoryPath');
-t.assert(values[1].type === '/Script/UEMCPFixture.UEMCPFixturePayload', 'unknown type reports qualified identity');
-t.assert(parsed.unsupported[0]?.field_path === 'Values[1]', 'generic partial points to the exact element');
+t.assert(values[1].type === '/Script/UEMCPFixture.UEMCPFixturePayload', 'project struct reports its qualified identity');
+t.assert(values[1].value.Count === 37 && parsed.unsupported.length === 0, 'project struct decodes from its own tags');
 t.assert(values[2].type === null, 'empty element keeps its slot');
 t.assert(values[3].value.FilePath === 'Authoring/After.txt', 'reader resumes at the independently bounded following instance');
 
@@ -74,12 +75,31 @@ t.assert(broken.properties.Values.unsupported === true, 'broken middle size reje
 t.assert(broken.properties.Values.reason === 'invalid_instance_span' && broken.properties.Values.field_path === 'Values[1]' &&
   broken.properties.Values.declared_size_bytes > broken.properties.Values.remaining_bytes, 'bad instance span reports its failing element and available bytes');
 t.assert(broken.properties.Value.value.FilePath === 'Authoring/Inside.txt', 'neighboring standalone field survives');
+// Overwrite the second instance's body: bytes that are no tagged stream must
+// be refused at that element, and the ones after it still read.
+const opaque = Buffer.from(da);
+opaque.fill(0xff, cur.tell() + 4, cur.tell() + 4 + da.readInt32LE(cur.tell()));
+const opaqueResult = parseAsset(opaque);
+t.assert(opaqueResult.properties.Values[1].reason === 'unsupported_instance_type' && opaqueResult.properties.Values[1].unsupported === true
+  && opaqueResult.properties.Values[3].value.FilePath === 'Authoring/After.txt', 'an opaque instance is refused without losing later elements');
+t.assert(opaqueResult.unsupported[0]?.field_path === 'Values[1]', 'the refusal points to the exact element');
+// A map key that could be a name or a byte is read both ways. What the wrong
+// way made of the value must not be reported against the right one.
+const mapBody = Buffer.alloc(24);
+[0, 1, 1, 2, 0, 0].forEach((value, at) => mapBody.writeInt32LE(value, at * 4)); // removed, count, key 'Owned_1', empty instance
+const instanceIssues = [];
+const map = handleMapProperty(new Cursor(mapBody), { type: 'MapProperty', size: 24, flags: 0, typeParams: [
+  { name: 'ByteProperty', params: [{ name: 'EOwned' }] },
+  { name: 'StructProperty', params: [{ name: 'InstancedStruct', params: [{ name: '/Script/CoreUObject' }] }] },
+] }, ['None', 'Owned'], { ...ctx, instanceIssues, rootProperty: 'Values', fieldPath: 'Values' });
+t.assert(isDeepStrictEqual(map, [{ key: 'Owned_1', value: { type: null, value: null } }]) && instanceIssues.length === 0,
+  'a rejected map layout leaves no refusal behind', JSON.stringify({ map, instanceIssues }));
 const shadow = parsePropertyReadBuffer(da);
 const fp = shadow.imports.find(i => i.objectName === 'FilePath');
 fp.outerIndex = -1 - shadow.imports.findIndex(i => i.objectName === '/Script/UEMCPFixture');
 const other = readExportProperties(da, root, shadow.names, shadow);
 t.assert(other.properties.Value.type === '/Script/UEMCPFixture.FilePath', 'same short name keeps its module identity');
-t.assert(other.properties.Value.unsupported === true, 'unregistered namesake cannot select the CoreUObject decoder');
+t.assert(other.properties.Value.value.FilePath === 'Authoring/Inside.txt', 'a namesake struct still reads from its own tags');
 
 const table = parsePropertyReadBuffer(load('CT_Selection'));
 const args = { asset_path: '/Game/ChooserFixture/CT_Selection' };
