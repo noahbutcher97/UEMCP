@@ -50,3 +50,5 @@ Plugin 1.0.27, each engine on a freshly staged owned host. The broad run lists n
 | UE 5.6.1, CL 44394996 | No compiler warning | Authored and reloaded in separate editors. Refused without authority, and refused a second author run with the map unchanged | 73 passed, 3 labelled skips |
 | UE 5.3.2, CL 29314046 | No compiler warning | Both cases refused as an unsupported engine, no map written | 73 passed, 3 labelled skips |
 | UE 5.8.4, CL 58902052 | No compiler warning | Both cases refused as an unsupported engine, no map written | 75 passed, 3 labelled skips |
+
+The runner later began checking the stage against the checkout, the report directory and each editor's exit. That version passed all four steps on UE 5.6.1 and both refusals on UE 5.8.4, on hosts carrying plugin 1.0.28, which adds one unrelated test case. Unreal exited 255 after every refused step. It was not rerun on UE 5.3.2.
