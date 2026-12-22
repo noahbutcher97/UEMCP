@@ -5,6 +5,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/SecureHash.h"
 #include "RigVMModelAccess.h"
+#include "RigVMModel/Nodes/RigVMTemplateNode.h"
 #include "RigVMModel/RigVMClient.h"
 #include "RigVMModel/RigVMGraph.h"
 #include "RigVMModel/RigVMLink.h"
@@ -114,6 +115,19 @@ namespace UEMCP
 				TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 				Entry->SetStringField(TEXT("name"), Node->GetName());
 				Entry->SetStringField(TEXT("class"), Node->GetClass()->GetPathName());
+				// Units and templates share a class, so the class alone can't tell an add from a subtract.
+				if (const URigVMTemplateNode* Typed = Cast<URigVMTemplateNode>(Node))
+				{
+					const UScriptStruct* Struct = Typed->GetScriptStruct();
+					const FString StructPath = Struct ? Struct->GetPathName() : FString(), Notation = Typed->GetNotation().ToString();
+					TextUnits += static_cast<int64>(StructPath.Len()) + Notation.Len();
+					if (Struct)
+					{
+						Entry->SetStringField(TEXT("struct"), StructPath);
+						Entry->SetStringField(TEXT("method"), Typed->GetMethodName().ToString());
+					}
+					if (!Notation.IsEmpty() && Notation != TEXT("None")) Entry->SetStringField(TEXT("template"), Notation);
+				}
 				const FVector2D Position = Node->GetPosition();
 				Entry->SetArrayField(TEXT("position"), { MakeShared<FJsonValueNumber>(Position.X), MakeShared<FJsonValueNumber>(Position.Y) });
 				TArray<TSharedPtr<FJsonValue>> Pins;

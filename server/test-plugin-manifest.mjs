@@ -81,7 +81,7 @@ function validateVersionLockstep(t, uplugin) {
     manifest.version === EXPECTED_VERSION_NAME
       && uplugin.VersionName === EXPECTED_VERSION_NAME
       && uplugin.Version === EXPECTED_PLUGIN_VERSION,
-    'lockstep versions are exactly manifest/uplugin 1.0.28 and uplugin integer 29',
+    `lockstep versions are exactly manifest/uplugin ${EXPECTED_VERSION_NAME} and uplugin integer ${EXPECTED_PLUGIN_VERSION}`,
     `manifest=${manifest.version} uplugin.VersionName=${uplugin.VersionName} uplugin.Version=${uplugin.Version}`
   );
 }

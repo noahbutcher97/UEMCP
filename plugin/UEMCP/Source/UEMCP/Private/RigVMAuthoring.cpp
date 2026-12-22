@@ -329,6 +329,14 @@ void EditGraph(const FJson& Params, FJson& Out)
 		{
 			// The edit grew the rig past what can be read back, so no later edit could be guarded.
 			Controller->Undo();
+			FJson Ignored;
+			const FJson Restored = ReadRigVMModel(Target, MaxRigVMPins, Ignored);
+			if (!Restored || Restored->GetStringField(TEXT("revision")) != Revision)
+			{
+				BuildErrorResponse(Out, TEXT("The edited rig would exceed the readable size limit and Unreal could not put the graph back exactly. Read get_rigvm_graph before continuing; the asset is unsaved"), TEXT("ROLLBACK_INCOMPLETE"));
+				return;
+			}
+			Package->SetDirtyFlag(bWasDirty);
 			BuildErrorResponse(Out, TEXT("The edited rig would exceed the readable size limit, so the edit was undone"), TEXT("RIGVM_INSPECTION_LIMIT"));
 			return;
 		}

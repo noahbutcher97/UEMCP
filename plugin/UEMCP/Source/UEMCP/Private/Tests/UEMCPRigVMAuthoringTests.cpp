@@ -170,6 +170,14 @@ bool FUEMCPRigVMAuthoring::RunTest(const FString&)
 	TestTrue(TEXT("One Undo removes the whole batch"), Controller->Undo() && Rig.Revision() == Original);
 	TestTrue(TEXT("One Redo restores it"), Controller->Redo() && Rig.Revision() == Edited);
 
+	// These two units have the same class, pins and defaults, so only the struct tells them apart.
+	const bool bAdded = Result(Rig.Edit(TEXT("[{\"op\":\"add_node\",\"name\":\"Same\",\"struct\":\"/Script/RigVM.RigVMFunction_MathFloatAdd\"}]"))).IsValid();
+	const FString WithAdd = Rig.Revision();
+	const bool bReverted = Controller->Undo() && Rig.Revision() == Edited;
+	const bool bSubtracted = Result(Rig.Edit(TEXT("[{\"op\":\"add_node\",\"name\":\"Same\",\"struct\":\"/Script/RigVM.RigVMFunction_MathFloatSub\"}]"))).IsValid();
+	TestTrue(TEXT("The revision tells node types apart"), bAdded && bReverted && bSubtracted && Rig.Revision() != WithAdd);
+	TestTrue(TEXT("The node type check is undone"), Controller->Undo() && Rig.Revision() == Edited);
+
 	Rig.AddFloatVariable(TEXT("Speed"));
 	TestTrue(TEXT("A variable getter replaces an existing link"), Result(Rig.Edit(TEXT("[{\"op\":\"add_node\",\"name\":\"ReadSpeed\",\"variable\":\"Speed\",\"access\":\"get\"},{\"op\":\"connect\",\"source\":\"ReadSpeed.Value\",\"target\":\"Wave.Value\",\"replace\":true}]"))).IsValid());
 	Linked = Graph->FindPin(TEXT("Wave.Value"));

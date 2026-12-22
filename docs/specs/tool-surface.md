@@ -106,7 +106,7 @@ Traversal follows up to 32 table identities and eight levels. The direct reader 
 
 `get_rigvm_graph` inspects nested graphs and local function libraries on RigVM client assets. Supply the public package path for both Control Rig Blueprints and runtime assets that keep their graphs in an editor-only companion. When the asset exposes no live authoring model, `RIGVM_EDITOR_MODEL_UNAVAILABLE` points to `read_package_inspection` for supported saved data. Use each graph's path together with its node name or pin path to identify an endpoint. The link list is directed from source pin to target pin. Unlinked pins retain their defaults. Orphaned pins and unresolved links appear in `issues` and set `complete` to false. A per-call `max_pins` budget defaults to 4,096. A read that exceeds the topology or text budget returns `RIGVM_INSPECTION_LIMIT`.
 
-Every `get_rigvm_graph` read returns a `revision` that covers all graphs, nodes (positions included), pins and links of the asset.
+Every `get_rigvm_graph` read returns a `revision`. It covers what the read returns: every graph, each node with its type and position, its pins, and its resolved links. Unit nodes report their `struct` and `method`, and nodes made from a template report its notation as `template`. Orphaned pins and unresolved links are outside the revision, and an edit does not refuse a read with `complete: false`, so check `complete` and `issues` before editing.
 
 ### Editing a rig graph
 
