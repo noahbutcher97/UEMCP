@@ -91,6 +91,18 @@ try {
     assert.match(structs.structs_at_defaults_note, /default/);
     assert.equal((await properties('DA_Owned')).structs_at_defaults, undefined);
   });
+  await check('a registry query filters and sorts by saved file size', async () => {
+    const query = params => executeOfflineTool('query_asset_registry', params, root);
+    const largest = await query({ sort_by: 'size', compact: true });
+    const [big, small] = largest.results;
+    assert.ok(big.sizeBytes > small.sizeBytes, 'largest first, with sizes on compact rows');
+    const paths = async params => (await query(params)).results.map(row => row.path);
+    assert.deepEqual(await paths({ min_size_bytes: small.sizeBytes + 1 }), [big.path]);
+    assert.deepEqual(await paths({ max_size_bytes: small.sizeBytes }), [small.path], 'the bounds are inclusive');
+    const second = await query({ sort_by: 'size', limit: 1, offset: 1 });
+    assert.deepEqual(second.results.map(row => row.path), [small.path], 'pages follow the size order');
+    await assert.rejects(query({ min_size_bytes: 10, max_size_bytes: 5 }), /must not exceed/);
+  });
   await check('a property after a broken stream is unread, not a default', async () => {
     const cut = await properties('Cut', ['Before', 'After']);
     assert.equal(cut.properties.Before, 5);

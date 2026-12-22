@@ -182,6 +182,12 @@ export async function queryAssetRegistry(projectRoot, params = {}, { matchesClas
   const verbose = params.verbose ?? false;
   const compact = params.compact ?? false;
   if (compact && verbose) throw new Error('Provide only one of compact or verbose');
+  const minSize = params.min_size_bytes ?? 0;
+  const maxSize = params.max_size_bytes ?? Infinity;
+  if (minSize > maxSize) throw new Error(`min_size_bytes (${minSize}) must not exceed max_size_bytes (${maxSize})`);
+  const sortBySize = (params.sort_by ?? 'path') === 'size';
+  // Size queries need the size on every row, compact or not.
+  const reportSize = !compact || sortBySize || params.min_size_bytes !== undefined || params.max_size_bytes !== undefined;
   const maxBytes = Math.max(1, params.max_bytes ?? DEFAULT_REGISTRY_RESPONSE_BYTES);
   const limit = Math.max(1, Math.min(params.limit ?? 200, 2000));
   const maxScan = Math.max(1, Math.min(params.max_scan ?? 5000, 20000));
@@ -232,6 +238,8 @@ export async function queryAssetRegistry(projectRoot, params = {}, { matchesClas
       continue;
     }
 
+    if (parsed.sizeBytes < minSize || parsed.sizeBytes > maxSize) continue;
+
     const primary = parsed.data.assetRegistry.objects[0] || null;
     const klass = primary ? primary.objectClassName : null;
     const tags = primary ? primary.tags : {};
@@ -260,7 +268,7 @@ export async function queryAssetRegistry(projectRoot, params = {}, { matchesClas
     }
 
     if (compact) {
-      allMatches.push({ path: gamePath + ext, objectClassName: klass });
+      allMatches.push({ path: gamePath + ext, objectClassName: klass, ...(reportSize ? { sizeBytes: parsed.sizeBytes } : {}) });
       continue;
     }
 
@@ -297,6 +305,9 @@ export async function queryAssetRegistry(projectRoot, params = {}, { matchesClas
 
     allMatches.push(match);
   }
+
+  // Array sort is stable, so equal sizes keep their scan order across pages.
+  if (sortBySize) allMatches.sort((a, b) => b.sizeBytes - a.sizeBytes);
 
   // Apply pagination
   const totalMatched = allMatches.length;

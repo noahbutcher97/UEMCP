@@ -183,7 +183,10 @@ toolsets:
           offset:      { type: number, required: false, description: "Result offset for pagination (default 0). Use with limit to page through results." }
           max_scan:    { type: number, required: false, description: "Max files walked (default 5000, cap 20000). A scan cut here sets scan_capped:true." }
           max_bytes:   { type: number, required: false, description: "Approximate size limit for the returned rows (default 65536). The page ends early when it is reached; continue at next_offset." }
-          compact:     { type: boolean, required: false, default: false, description: "When true, return only path and objectClassName per match, without tags or counts." }
+          compact:     { type: boolean, required: false, default: false, description: "When true, return only path and objectClassName per match, without tags or counts. Size filters and sort_by size add sizeBytes." }
+          min_size_bytes: { type: number, required: false, description: "Keep only packages whose saved .uasset/.umap file is at least this many bytes" }
+          max_size_bytes: { type: number, required: false, description: "Keep only packages whose saved .uasset/.umap file is at most this many bytes" }
+          sort_by:     { type: string, enum: [path, size], required: false, default: path, description: "size returns the largest saved files first; path keeps folder scan order. Sorting covers only the files scanned, so check scan_capped." }
           verbose:     { type: boolean, required: false, default: false, description: "When false, strips blob tags exceeding 1KB. When true, returns all tags." }
       inspect_blueprint:
         description: Deep introspection of a .uasset (BP, UMG widget, AnimBP, DataAsset). Returns export table with resolved class/super/outer names, parent class, generated class. With include_defaults=true, also returns CDO UPROPERTY values (scalars, 10 engine structs, simple-element TArray/TSet; custom structs and complex containers marked unsupported). Use this for structural view + a convenience CDO dump in one call; use read_asset_properties when you need values on a non-CDO export or a filtered subset. NOTE - tags removed; use get_asset_info for asset-registry metadata. The old `verbose` param is no longer accepted (renamed to include_defaults with new semantics). Pointed query — not cached. For actual function-call arguments use inspect_blueprint_inputs with the graph name.
@@ -283,8 +286,8 @@ toolsets:
       find_blueprint_nodes_bulk:
         description: >-
           Corpus-wide scan for graph nodes across all Blueprints under a
-          path_prefix, including Animation, Widget and other Blueprint subclasses.
-          Level Blueprints inside .umap files aren't scanned. Returns aggregated per-BP match counts plus, when
+          path_prefix, including Animation, Widget and other Blueprint subclasses
+          and the level Blueprints saved in maps. Returns aggregated per-BP match counts plus, when
           include_nodes=true, per-BP node details. Filters by node_class,
           member_name, target_class with identical semantics to the single-BP
           find_blueprint_nodes. Use for "which BPs call X", "which BPs
@@ -299,13 +302,13 @@ toolsets:
           the payload can be large (match_count × BPs) — narrow via filters
           or paginate. Single-BP variant: find_blueprint_nodes.
         params:
-          path_prefix:   { type: string,  required: true,  description: "/Game/... path prefix to scan (required). Must start with /Game/." }
+          path_prefix:   { type: string,  required: true,  description: "Folder to scan (required): /Game for the whole project, or /Game/..." }
           node_class:    { type: string,  required: false, description: "Filter: K2Node class (e.g., K2Node_CallFunction). Same classes as find_blueprint_nodes." }
           member_name:   { type: string,  required: false, description: "Filter: FMemberReference.MemberName exact match." }
           target_class:  { type: string,  required: false, description: "Filter: MemberParent class path — exact or suffix match, same as find_blueprint_nodes." }
           limit:         { type: number,  required: false, description: "Max BPs in response (default 50, cap 200). Applies post-filter to results[]." }
           offset:        { type: number,  required: false, description: "Bulk-level pagination offset over matched BPs (default 0)." }
-          max_scan:      { type: number,  required: false, description: "Max Blueprints processed (default 500, cap 5000). Walks the full path_prefix subtree, then caps at this many BPs. scan_truncated=true when the cap clips or the registry query overflows." }
+          max_scan:      { type: number,  required: false, description: "Max Blueprints and maps processed (default 500, cap 5000). Walks the full path_prefix subtree, then caps at this many BPs. scan_truncated=true when the cap clips or the registry query overflows." }
           include_nodes: { type: boolean, required: false, description: "When true, include per-BP nodes[] details. Default false returns counts only for compact output." }
       bp_list_graphs:
         description: >-
@@ -554,12 +557,10 @@ toolsets:
         saves_asset: false
         compiles_asset: false
         offline_fallback: false
-        description: Capture editor viewport to PNG file
+        description: Capture the editor viewport to a PNG file at the viewport's own size. For a chosen width and height use get_viewport_screenshot.
         note: Legacy — get_viewport_screenshot in visual-capture returns inline base64
         params:
           filepath:     { type: string, required: true, description: "Output file path inside the project; relative paths start at the project folder (.png appended if missing)" }
-          resolution_x: { type: number, required: false, description: "Screenshot width in pixels" }
-          resolution_y: { type: number, required: false, description: "Screenshot height in pixels" }
 
   blueprints-write:
     layer: tcp-55558

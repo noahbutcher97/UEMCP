@@ -78,6 +78,15 @@ try {
   mkdirSync(join(root, 'Content'));
   writeFileSync(join(root, 'Content', 'ABP_Owned.uasset'),
     buildExportPackage({ packageName: asset, assetClass: '/Script/Engine.AnimBlueprint', exports: blueprint }));
+  writeFileSync(join(root, 'Content', 'L_Owned.umap'),
+    buildExportPackage({ packageName: '/Game/L_Owned', assetClass: '/Script/Engine.World', exports: [
+      { name: 'L_Owned', className: 'World' },
+      { name: 'PersistentLevel', className: 'Level', outer: 1 },
+      { name: 'L_Owned', className: 'LevelScriptBlueprint', outer: 2, properties: { UbergraphPages: { objects: [4] } } },
+      { name: 'EventGraph', className: 'EdGraph', outer: 3 },
+      { name: 'K2Node_CallFunction_0', className: 'K2Node_CallFunction', outer: 4,
+        properties: { FunctionReference: member('Jump'), ...guid(5) }, pins: [pin(1, 'execute')] },
+    ] }));
 
   await check('find_blueprint_nodes returns every node class with its owning graph', async () => {
     const all = await query('find_blueprint_nodes');
@@ -106,9 +115,9 @@ try {
     assert.deepEqual(scoped.nodes.map(n => n.export_index), [11, 12]);
     await assert.rejects(query('find_blueprint_nodes', { graph_name: 'Missing' }), /Graph not found: Missing\. Available: EventGraph.*include_nested/);
   });
-  await check('the bulk scan covers Animation Blueprints', async () => {
-    const bulk = await executeOfflineTool('find_blueprint_nodes_bulk', { path_prefix: '/Game/', member_name: 'Jump' }, root);
-    assert.deepEqual(bulk.results.map(r => [r.path, r.match_count]), [['/Game/ABP_Owned.uasset', 1]]);
+  await check('a project-wide call search covers Animation Blueprints and level Blueprints', async () => {
+    const bulk = await executeOfflineTool('find_blueprint_nodes_bulk', { path_prefix: '/Game', member_name: 'Jump' }, root);
+    assert.deepEqual(bulk.results.map(r => [r.path, r.match_count]), [['/Game/ABP_Owned.uasset', 1], ['/Game/L_Owned.umap', 1]]);
   });
   await check('bp_list_graphs counts nested graphs and lists them on request', async () => {
     const top = await query('bp_list_graphs');

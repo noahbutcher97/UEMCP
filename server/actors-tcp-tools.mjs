@@ -145,11 +145,9 @@ export const ACTORS_SCHEMAS = {
   },
 
   take_screenshot: {
-    description: 'Capture editor viewport to PNG file',
+    description: 'Capture the editor viewport to a PNG file at the viewport\'s own size. For a chosen width and height use get_viewport_screenshot.',
     schema: {
       filepath: z.string().describe('Output file path (.png appended if missing)'),
-      resolution_x: z.number().int().optional().describe('Screenshot width'),
-      resolution_y: z.number().int().optional().describe('Screenshot height'),
     },
     isReadOp: false,
   },

@@ -270,8 +270,8 @@ export async function findBlueprintNodes(projectRoot, params) {
 export async function findBlueprintNodesBulk(projectRoot, params) {
   const pathPrefix = params.path_prefix;
   if (!pathPrefix) throw new Error('Missing required parameter: path_prefix');
-  if (!pathPrefix.startsWith('/Game/')) {
-    throw new Error(`path_prefix must start with /Game/ (got: ${pathPrefix})`);
+  if (pathPrefix !== '/Game' && !pathPrefix.startsWith('/Game/')) {
+    throw new Error(`path_prefix must be /Game or start with /Game/ (got: ${pathPrefix})`);
   }
 
   const filter = {
@@ -290,14 +290,15 @@ export async function findBlueprintNodesBulk(projectRoot, params) {
   // the file-walk would silently truncate to a tiny BP count on large
   // projects. Instead: walk wide, cap narrow at the BP level.
   // Animation, Widget and other Blueprint subclasses hold the same graph nodes,
-  // so the class test covers the family rather than Blueprint alone.
+  // so the class test covers the family rather than Blueprint alone. A World
+  // package holds its level Blueprint.
   const registry = await queryAssetRegistry(projectRoot, {
     path_prefix: pathPrefix,
     compact: true,
     limit: 2000,
     max_scan: 20000,
     max_bytes: Infinity,
-  }, { matchesClass: cls => /\.\w*Blueprint$/.test(cls ?? '') });
+  }, { matchesClass: cls => /\.(\w*Blueprint|World)$/.test(cls ?? '') });
 
   const allBpPaths = registry.results.map(r => r.path);
   const bpPaths = allBpPaths.slice(0, maxScan);
