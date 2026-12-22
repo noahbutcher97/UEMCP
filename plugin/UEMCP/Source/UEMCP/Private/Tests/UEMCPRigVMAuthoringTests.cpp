@@ -121,6 +121,7 @@ bool FUEMCPRigVMAuthoring::RunTest(const FString&)
 {
 	using namespace UEMCP::RigVMAuthoringTests;
 	FRig Rig;
+	UEMCP::Tests::FScopedFixtureHistory History;
 	if (!Rig.Package)
 	{
 		AddInfo(TEXT("Skipped: Control Rig is not enabled in this project"));

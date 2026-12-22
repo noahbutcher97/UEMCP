@@ -37,7 +37,7 @@ These are always visible to Claude regardless of which toolsets are enabled:
 | `gas` | 5 (1 planned) | TCP:55558 | Create, read and change gameplay abilities and effects; AttributeSet creation is planned |
 | `blueprint-read` | 8 | TCP:55558 | BP introspection (info, variables, functions, components, dispatchers), Widget BP, Niagara |
 | `asset-registry` | 2 | TCP:55558 | Live asset dependencies, referencers, reverse-dependency checks, and DataTable contents |
-| `materials` | 5 | TCP:55558 | Create material/instance, set parameters, list parameters, material graph read |
+| `materials` | 14 | TCP:55558 + HTTP:30010 | Create materials, instances and material functions; edit and read their graphs; set and list parameters; compile status |
 | `animation` | 8 | TCP:55558 | Create montage, sections, notifies, anim sequence info, montage full read, blend space, anim curve data |
 | `data-assets` | 6 | TCP:55558 | Create/set/list data assets, curve assets, string tables, struct definitions |
 | `geometry` | 4 | TCP:55558 | Procedural mesh, CSG boolean, UV generation, mesh info |
