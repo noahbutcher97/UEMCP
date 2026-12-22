@@ -20,6 +20,19 @@ async function freePort() {
   await new Promise(resolve => server.close(resolve));
   return port;
 }
+/** Waits until something listens on the port, or until stop() is true. */
+export async function waitForListener(port, stop, intervalMs = 500) {
+  while (!stop()) {
+    const open = await new Promise(resolve => {
+      const socket = net.connect(port, '127.0.0.1');
+      const done = result => { socket.destroy(); resolve(result); };
+      socket.once('connect', () => done(true)); socket.once('error', () => done(false));
+    });
+    if (open) return true;
+    await sleep(intervalMs);
+  }
+  return false;
+}
 export function requireMaterialLiveAllowlist(engineRoot) {
   const header = join(engineRoot, 'Engine/Plugins/VirtualProduction/RemoteControl/Source/RemoteControlCommon/Public/RCAllowedRemoteFunctionCall.h');
   if (!statSync(header, { throwIfNoEntry: false })?.isFile()) {
@@ -88,6 +101,8 @@ export async function runMaterialLive({ repoRoot = resolve(import.meta.dirname, 
       const transport = new BoundedStdioClientTransport({ command: process.execPath, args: [join(repoRoot, 'server/fixtures/stdio-test-server.mjs')], cwd: repoRoot, env });
       let stderr = ''; transport.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1000000); });
       const client = new Client({ name: 'uemcp-owned-material-verifier', version: '1.0.0' }, { capabilities: {} });
+      let transportError;
+      client.onerror = error => { transportError ??= error; };
       const transcript = [];
       const descriptions = new Map();
       const call = async (name, args) => {
@@ -110,6 +125,8 @@ export async function runMaterialLive({ repoRoot = resolve(import.meta.dirname, 
         await call('attach_project', { uproject_path: project });
         let identity, lastStartupError;
         const deadline = Date.now() + 480000;
+        // Each connection_info answer is about 27 KB. Polling it through a slow start used up the transport's output limit.
+        await waitForListener(tcpPort, () => exited || Date.now() >= deadline);
         while (Date.now() < deadline && !exited) {
           try {
             const readiness = await call('connection_info', { force_reconnect: true });
@@ -126,7 +143,10 @@ export async function runMaterialLive({ repoRoot = resolve(import.meta.dirname, 
         await hostControl(call, 'load');
         const evidence = await flow({ call, phase });
         records.push({ ...evidence, identity, port, tcpPort });
-      } catch (error) { failure = error; }
+      } catch (error) {
+        // The transport closes its own server when that prints too much. Without this the failure only says "Connection closed".
+        failure = transportError ? new Error(`${error.message} (${transportError.message})`, { cause: transportError }) : error;
+      }
       finally {
         if (owned) try { await hostControl(call, 'quit'); } catch (error) { failure ??= error; }
         try { await client.close(); } catch (error) { failure ??= error; }
