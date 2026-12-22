@@ -31,7 +31,7 @@ function braceBody(text, open) {
 /** Comments mention functions and hold stray brackets, so they go before any matching. */
 const withoutComments = text => text.replace(/"(?:\\.|[^"\\\n])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, part => (part[0] === '"' ? part : ' '));
 
-/** Function name to the bodies defined under it, over-approximating overloads. */
+/** Function name to the bodies defined under it and the source each came from. */
 function functionBodies(sources) {
   const bodies = new Map();
   const definition = /\b(\w+)\s*\([^;{}]*\)\s*(?:const\s*)?(?:override\s*)?\{/g;
@@ -39,7 +39,7 @@ function functionBodies(sources) {
     for (const match of text.matchAll(definition)) {
       if (/^(if|for|while|switch|catch|return)$/.test(match[1])) continue;
       const body = braceBody(text, match.index + match[0].length - 1);
-      bodies.set(match[1], [...(bodies.get(match[1]) ?? []), body]);
+      bodies.set(match[1], [...(bodies.get(match[1]) ?? []), { body, source: text }]);
     }
   }
   return bodies;
@@ -51,7 +51,8 @@ function registrations(sources) {
   for (const text of sources) {
     for (const match of text.matchAll(/\bRegister\(TEXT\("(\w+)"\),([^;]*);/g)) {
       // A command can be registered once per build configuration.
-      commands.set(match[1], `${commands.get(match[1]) ?? ''}\n${match[2]}`);
+      const earlier = commands.get(match[1])?.body ?? '';
+      commands.set(match[1], { body: `${earlier}\n${match[2]}`, source: text });
     }
   }
   return commands;
@@ -66,17 +67,34 @@ function readsName(text, name) {
   return false;
 }
 
+/**
+ * The plugin functions a piece of code calls or takes the address of. A
+ * definition in the same file wins, because files reuse helper names in their
+ * anonymous namespaces. A member call is followed only there: elsewhere,
+ * `Editor->GetWidth()` usually is an engine method that shares the name.
+ */
+function calledFunctions({ body, source }, bodies) {
+  const called = [];
+  for (const match of body.matchAll(/(->|\.|&(?:\w+::)*)?\s*\b([A-Za-z_]\w*)\b(?=\s*(\(|<[^;(){}]*>\s*\()?)/g)) {
+    const [, prefix = '', name, call] = match;
+    if (!call && !prefix.startsWith('&')) continue;
+    const found = bodies.get(name) ?? [];
+    const local = found.filter(entry => entry.source === source);
+    const member = prefix === '->' || prefix === '.';
+    called.push(...(local.length > 0 || member ? local : found));
+  }
+  return called;
+}
+
 function readsParameter(entry, name, bodies) {
   const seen = new Set();
   const pending = [entry];
   while (pending.length > 0) {
-    const text = pending.pop();
-    if (readsName(text, name)) return true;
-    for (const [, word] of text.matchAll(/\b([A-Za-z_]\w*)\b/g)) {
-      if (seen.has(word) || !bodies.has(word)) continue;
-      seen.add(word);
-      pending.push(...bodies.get(word));
-    }
+    const code = pending.pop();
+    if (seen.has(code)) continue;
+    seen.add(code);
+    if (readsName(code.body, name)) return true;
+    pending.push(...calledFunctions(code, bodies));
   }
   return false;
 }
@@ -97,16 +115,21 @@ check('the scan follows helpers and lambdas, and notices an unread name', () => 
   assert.equal(readsParameter(commands.get('two'), 'deep', bodies), true);
   assert.equal(readsParameter(commands.get('one'), 'elsewhere', bodies), false);
   const reply = 'Out->SetNumberField(TEXT("width"), Size.X);';
-  assert.equal(readsParameter(reply, 'width', bodies), false, 'a reply field is not a read');
-  assert.equal(readsParameter(`${reply} Params->TryGetNumberField(TEXT("width"), W);`, 'width', bodies), true);
+  assert.equal(readsParameter({ body: reply }, 'width', bodies), false, 'a reply field is not a read');
+  assert.equal(readsParameter({ body: `${reply} Params->TryGetNumberField(TEXT("width"), W);` }, 'width', bodies), true);
 });
+
+/** Command table and function bodies of a set of plugin sources. */
+const scan = texts => ({ bodies: functionBodies(texts), commands: registrations(texts) });
 
 const sources = ['Private', 'Public'].flatMap(folder => readdirSync(join(SOURCE, folder))
   .filter(file => /\.(cpp|h)$/.test(file))
   .map(file => withoutComments(readFileSync(join(SOURCE, folder, file), 'utf8'))));
-const bodies = functionBodies(sources);
-const commands = registrations(sources);
+const { bodies, commands } = scan(sources);
 const { toolsets } = yaml.load(readFileSync(join(ROOT, 'tools.yaml'), 'utf8'));
+
+// The server sends these under another name, so the plugin reads that one.
+const SENT_AS = { 'spawn_blueprint_actor.name': 'actor_name' };
 
 let compared = 0;
 for (const [toolset, { tools }] of Object.entries(toolsets)) {
@@ -117,12 +140,24 @@ for (const [toolset, { tools }] of Object.entries(toolsets)) {
       if (!entry || tool.status === 'planned' || toolset === 'offline') continue;
       for (const parameter of Object.keys(tool.params ?? {})) {
         compared += 1;
-        if (!readsParameter(entry, parameter, bodies)) unread.push(`${name}.${parameter}`);
+        const sent = SENT_AS[`${name}.${parameter}`] ?? parameter;
+        if (!readsParameter(entry, sent, bodies)) unread.push(`${name}.${parameter}`);
       }
     }
     assert.deepEqual(unread, []);
   });
 }
+check('a screenshot size nobody reads is noticed, although other handlers read theirs', () => {
+  for (const name of ['width', 'height']) {
+    const read = new RegExp(`\\w+->TryGetNumberField\\(TEXT\\("${name}"\\)[^;]*;`, 'g');
+    const cut = scan(sources.map(text => {
+      const at = text.indexOf('void HandleGetViewportScreenshot(');
+      return at < 0 ? text : text.slice(0, at) + text.slice(at).replace(read, '');
+    }));
+    assert.equal(readsParameter(commands.get('get_viewport_screenshot'), name, bodies), true);
+    assert.equal(readsParameter(cut.commands.get('get_viewport_screenshot'), name, cut.bodies), false, name);
+  }
+});
 check('the scan covers the plugin surface', () => {
   assert.ok(compared > 200, `only ${compared} parameters compared`);
 });
