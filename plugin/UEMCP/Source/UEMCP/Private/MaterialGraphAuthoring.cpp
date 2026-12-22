@@ -291,7 +291,7 @@ void Connect(const FJson& P, FJson& R, bool Property)
 	FGraph G;
 	if (!Resolve(P, G, R) || !Guard(P, G, R)) return;
 	UMaterialExpression* From = Find(G, P, TEXT("from_expression_id"));
-	double Index;
+	double Index = 0.0;
 	if (!From || !P->TryGetNumberField(TEXT("output_index"), Index) || !FMath::IsFinite(Index) || Index < 0 || Index >= From->GetOutputs().Num() || Index != FMath::FloorToDouble(Index)) { Fail(R, TEXT("INVALID_PIN"), TEXT("Source expression and explicit valid output_index required")); return; }
 	FExpressionInput* Input = nullptr;
 	UMaterialExpression* To = nullptr;

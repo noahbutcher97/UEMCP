@@ -196,7 +196,7 @@ namespace UEMCP
 			}
 			if (const FNumericProperty* Numeric = CastField<FNumericProperty>(Property))
 			{
-				double Value;
+				double Value = 0.0;
 				if (!Params->HasTypedField<EJson::Number>(TEXT("value")) || !Params->TryGetNumberField(TEXT("value"), Value) ||
 					!CoerceDataAssetNumber(Numeric, Field, Value)) return false;
 				if (Numeric->IsInteger()) Numeric->SetIntPropertyValue(OutValue, static_cast<int64>(Value));
