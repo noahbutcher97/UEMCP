@@ -1177,37 +1177,89 @@ toolsets:
   gas:
     layer: tcp-55558
     priority: 1
-    description: GAS asset creation and live queries
+    description: Gameplay Ability System assets, read, create and change gameplay abilities and gameplay effects
     tools:
-      create_gameplay_effect:
-        status: planned
-        discoverable: false
-        note: Planned GAS authoring tool; excluded until a callable Node/C++ path ships.
-        description: Create GE_ data asset with duration, modifiers, tags, stacking
+      get_gameplay_asset:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: false
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["read gameplay effect modifiers and cues", "inspect gameplay ability tags"]
+        description: "Read a live gameplay ability or gameplay effect Blueprint: tags, policies, cost and cooldown, or duration, modifiers, cues, stacking and components, with the engine validation messages."
         params:
-          name:       { type: string, required: true }
-          path:       { type: string, required: false, default: "/Game/GAS/Effects/" }
-          duration:   { type: string, required: false }   # instant | has_duration | infinite
-          modifiers:  { type: array, required: false }
-          tags:       { type: array, required: false }
-          stacking:   { type: object, required: false }
+          asset_path: { type: string, required: true, description: "Exact /Game package name." }
       create_gameplay_ability:
-        status: planned
-        discoverable: false
-        note: Planned GAS authoring tool; excluded until a callable Node/C++ path ships.
-        description: Create GA_ Blueprint with activation/blocked tags, cost, cooldown
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["new GA Blueprint"]
+        description: "Create an unsaved gameplay ability Blueprint with tags, policies, cost and cooldown. Refuses an existing asset. Use save_asset for persistence."
         params:
-          name:             { type: string, required: true }
-          path:             { type: string, required: false, default: "/Game/GAS/Abilities/" }
-          activation_tags:  { type: array, required: false }
-          blocked_tags:     { type: array, required: false }
+          asset_path: { type: string, required: true, description: "Exact /Game package name." }
+          parent_class: { type: string, required: false, description: "/Script class or /Game Blueprint of the same kind; default is the engine base class." }
+          settings: { type: object, required: false, description: "Typed settings; see the tool schema." }
+      create_gameplay_effect:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["new GE Blueprint"]
+        description: "Create an unsaved gameplay effect Blueprint with duration, period, modifiers, tags, cues and stacking. Refuses an existing asset. Use save_asset for persistence."
+        params:
+          asset_path: { type: string, required: true, description: "Exact /Game package name." }
+          parent_class: { type: string, required: false, description: "/Script class or /Game Blueprint of the same kind; default is the engine base class." }
+          settings: { type: object, required: false, description: "Typed settings; see the tool schema." }
+      modify_gameplay_ability:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["set ability cooldown or cost", "change ability activation tags"]
+        description: "Change the settings of a gameplay ability Blueprint. All settings apply or none do, as one Undo step. Compile and save separately."
+        params:
+          asset_path: { type: string, required: true, description: "Exact /Game package name." }
+          settings: { type: object, required: true, description: "Typed settings; see the tool schema." }
       modify_gameplay_effect:
-        status: planned
-        discoverable: false
-        note: Planned GAS authoring tool; excluded until a callable Node/C++ path ships.
-        description: Edit existing GE — add/remove modifiers, change tags, set period
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["change gameplay effect modifiers", "add gameplay cue to effect"]
+        description: "Change the settings of a gameplay effect Blueprint. All settings apply or none do, as one Undo step. Lists such as modifiers and cues are replaced whole. Compile and save separately."
         params:
-          asset_path: { type: string, required: true }
+          asset_path: { type: string, required: true, description: "Exact /Game package name." }
+          settings: { type: object, required: true, description: "Typed settings; see the tool schema." }
       create_attribute_set:
         status: planned
         discoverable: false

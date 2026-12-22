@@ -16,6 +16,7 @@ import { FakeMcpTransport } from './test-mcp-fake-transport.mjs';
 import { getM5AnimationToolDefs } from './m5-animation-tools.mjs';
 import { getM5EditorUtilityToolDefs } from './m5-editor-utility-tools.mjs';
 import { getM5GeometryToolDefs } from './m5-geometry-tools.mjs';
+import { getGameplayAbilityToolDefs } from './gameplay-ability-tools.mjs';
 import { getM5InputPieToolDefs } from './m5-input-pie-tools.mjs';
 import { getM5MaterialsToolDefs } from './m5-materials-tools.mjs';
 import { getMenhanceToolDefs } from './menhance-tcp-tools.mjs';
@@ -138,6 +139,11 @@ const REQUIRED_ANNOTATED_TOOLS = new Set([
   'find_rigvm_node_types',
   'edit_rigvm_graph',
   'compile_rigvm_asset',
+  'get_gameplay_asset',
+  'create_gameplay_ability',
+  'create_gameplay_effect',
+  'modify_gameplay_ability',
+  'modify_gameplay_effect',
 ]);
 
 function collectTools(toolsData) {
@@ -616,6 +622,7 @@ try {
     ['materials', getM5MaterialsToolDefs()],
     ['input-and-pie', getM5InputPieToolDefs()],
     ['geometry', getM5GeometryToolDefs()],
+    ['gas', getGameplayAbilityToolDefs()],
     ['editor-utility', getM5EditorUtilityToolDefs()],
   ];
   const registeredToolNames = new Set(dynamicRegistrationGroups.flatMap(([, definitions]) => Object.keys(definitions)));
@@ -642,10 +649,8 @@ try {
   );
 
   t.assert(
-    !enabledOrAlreadyEnabled.has('gas') &&
-      (enableResult.unavailable || []).includes('gas') &&
-      (enableResult.blocked || []).some(row => row.toolset === 'gas' && row.code === 'TOOLSET_NOT_IMPLEMENTED'),
-    'planned-only GAS is explicitly unavailable while registered toolsets enable',
+    enabledOrAlreadyEnabled.has('gas') && (enableResult.blocked || []).length === 0,
+    'every configured toolset, GAS included, has callable tools',
   );
   const canonicalDynamicDefinitions = new Map();
   const duplicateCanonicalNames = [];
@@ -709,11 +714,12 @@ try {
   // 149 = 144 + 5: EN-24/EN-25 added five visual-capture tools and removed
   // the never-registered capture_active_editor_tab (status: planned, so it
   // was not part of the prior 144). 152 = 149 + 3: D202 added describe_tool,
-  // call_tool and call_mutating_tool to management. 192 = 187 + 2: offline
-  // list_asset_imports and find_asset_referencers.
+  // call_tool and call_mutating_tool to management. 189 = 187 + 2: offline
+  // list_asset_imports and find_asset_referencers. 192 adds three RigVM graph
+  // tools and 197 adds five gameplay ability tools.
   t.assert(
-    listedRows.length === 192 && listedByName.has('get_pie_ownership') && listedByName.has('find_asset_referencers'),
-    'independent all-enabled tools/list inventory contains 192 registered tools including guarded PIE discovery and offline referencers',
+    listedRows.length === 197 && listedByName.has('get_pie_ownership') && listedByName.has('find_asset_referencers'),
+    'independent all-enabled tools/list inventory contains 197 registered tools including guarded PIE discovery and offline referencers',
     `listed=${listedRows.length}`,
   );
 

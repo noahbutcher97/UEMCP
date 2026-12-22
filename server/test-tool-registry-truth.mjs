@@ -26,6 +26,7 @@ import { getM5AnimationToolDefs } from './m5-animation-tools.mjs';
 import { getM5MaterialsToolDefs } from './m5-materials-tools.mjs';
 import { getM5InputPieToolDefs } from './m5-input-pie-tools.mjs';
 import { getM5GeometryToolDefs } from './m5-geometry-tools.mjs';
+import { getGameplayAbilityToolDefs } from './gameplay-ability-tools.mjs';
 import { getM5EditorUtilityToolDefs } from './m5-editor-utility-tools.mjs';
 
 const MANAGEMENT_TOOLS = new Set([
@@ -55,6 +56,7 @@ const LIVE_DEFINITION_GROUPS = [
   ['m5-materials', getM5MaterialsToolDefs()],
   ['m5-input-and-pie', getM5InputPieToolDefs()],
   ['m5-geometry', getM5GeometryToolDefs()],
+  ['gas', getGameplayAbilityToolDefs()],
   ['m5-editor-utility', getM5EditorUtilityToolDefs()],
 ];
 
