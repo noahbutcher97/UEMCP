@@ -77,7 +77,7 @@ for (const [field, mutate] of [
   ['location', a => { a.transform.location[0]++; }],
   ['rotation', a => { a.transform.rotation[1]++; }],
   ['scale', a => { a.transform.scale[2]++; }],
-  ['CustomTimeDilation', a => { a.properties.CustomTimeDilation = 1; }],
+  ['InputPriority', a => { a.properties.InputPriority = 1; }],
   ['missing property', a => { delete a.properties; }],
   ['actor world', a => { a.world.pie_instance = 9; }],
 ]) {
@@ -121,7 +121,7 @@ await check('initial running PIE fails without stopping an existing session', as
   assert.equal(refused.fake.callsFor('stop_pie_owned').length, 0);
   assert.equal(refused.callbacks.reconcile.length, 0);
 });
-for (const field of ['name', 'class', 'location', 'rotation', 'scale', 'CustomTimeDilation', 'missingActorName', 'mapPath']) {
+for (const field of ['name', 'class', 'location', 'rotation', 'scale', 'InputPriority', 'missingActorName', 'mapPath']) {
   await check(`incomplete oracle ${field} fails before host verification`, async () => {
     const f = await fixture(); const invalid = { ...oracle }; delete invalid[field];
     await assert.rejects(run(f, { oracle: invalid }), { code: 'PIE_ORACLE_MISMATCH' });

@@ -50,6 +50,15 @@ for `/Script/PCG.PCGSettings`. The initial 5.3.2 live setup stopped before PIE
 because `LevelEditorSubsystem.new_level` accepts a single argument on that
 version. The one-argument fixture setup completed both cycles with the same DLL.
 
+### Start that times out (2026-12-22)
+
+`UEMCP.PIEOwnership.TimedOutStart` holds the editor's game thread until a guarded
+start gives up waiting, then frees it. If the stop ran first, the late start is
+refused with `PIE_SESSION_RELEASED`. If the late start ran first, the stop that
+followed it cancels the queued request before play begins. Plugin 1.0.28 passed
+on Win64 with the rest of the native suite: UE 5.6.1 (74 passed, 3 labelled skips)
+and UE 5.8.4 (76 passed, 3 labelled skips). UE 5.3.2 was not run. The case waits on the plugin's own game-thread hand-off, not on a TCP client.
+
 ### Win64 plugin packaging
 
 The first UE 5.3.2 `BuildPlugin` run stopped in UnrealHeaderTool because two
@@ -92,9 +101,11 @@ repeats start with the same UUID to verify that the editor keeps the first
 session. It checks a known actor and the `ACTOR_NOT_FOUND` response for an
 independently absent name, requests a guarded stop, and verifies release and
 zero runtime contexts. It repeats the complete cycle twice.
-Actor name, full class path, location, rotation, scale and `CustomTimeDilation`
+Actor name, full class path, location, rotation, scale and `InputPriority`
 must match the supplied oracle exactly. World package path, preserved UWorld
 object name, default instance and standalone net mode are also checked.
+`InputPriority` is saved per actor and survives a construction rerun. Time dilation
+resets to 1 there, so it cannot identify an authored actor.
 
 The native source contract is `EdgeCaseHandlers.cpp` (PIE handlers and actor
 serialization) and `MCPResponseBuilder.cpp` (success/result and typed top-level
@@ -201,7 +212,7 @@ assets, or clean native resources. Queue prerequisites:
    PIE must initially be stopped, with zero active contexts and default instance
    `-1`. Pending prior starts/stops must already be drained.
 3. An independently authored static actor in that map. Record its exact name,
-   full class path, location, rotation, scale, and `CustomTimeDilation` in an
+   full class path, location, rotation, scale, and nonzero `InputPriority` in an
    oracle before invoking the runner. Disable movement, physics, gameplay or
    construction behavior that changes these values. Use exactly representable
    transforms where possible. Do not derive expected values from the runtime
@@ -228,7 +239,7 @@ const result = await runOwnedPieLifecycle({
   adapter,
   oracle: {
     mapPath, name, class: actorClassPath, location, rotation, scale,
-    CustomTimeDilation, missingActorName,
+    InputPriority, missingActorName,
   },
   timeoutMs: 30000, cleanupTimeoutMs: 10000, pollMs: 25,
 });

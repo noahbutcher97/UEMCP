@@ -766,7 +766,8 @@
             "UEMCP.OwnedComponentEdit.FixtureExternalOwner",
             "UEMCP.OwnedComponentEdit.FixtureInterruptedEdit",
               "UEMCP.OwnedComponentEdit.FixturePartialSetup",
-              "UEMCP.PIEOwnership.QueuedReplacement"
+              "UEMCP.PIEOwnership.QueuedReplacement",
+              "UEMCP.PIEOwnership.TimedOutStart"
           ]
         }
       ]
@@ -986,7 +987,7 @@
             "owned PIE lifecycle: wrong location fails and cleans up the owned session",
             "owned PIE lifecycle: wrong rotation fails and cleans up the owned session",
             "owned PIE lifecycle: wrong scale fails and cleans up the owned session",
-            "owned PIE lifecycle: wrong CustomTimeDilation fails and cleans up the owned session",
+            "owned PIE lifecycle: wrong InputPriority fails and cleans up the owned session",
             "owned PIE lifecycle: wrong missing property fails and cleans up the owned session",
             "owned PIE lifecycle: wrong actor world fails and cleans up the owned session",
             "owned PIE lifecycle: wrong runtime count is rejected",
@@ -1003,7 +1004,7 @@
             "owned PIE lifecycle: incomplete oracle location fails before host verification",
             "owned PIE lifecycle: incomplete oracle rotation fails before host verification",
             "owned PIE lifecycle: incomplete oracle scale fails before host verification",
-            "owned PIE lifecycle: incomplete oracle CustomTimeDilation fails before host verification",
+            "owned PIE lifecycle: incomplete oracle InputPriority fails before host verification",
             "owned PIE lifecycle: incomplete oracle missingActorName fails before host verification",
             "owned PIE lifecycle: incomplete oracle mapPath fails before host verification",
             "owned PIE lifecycle: host proof requires owned",
