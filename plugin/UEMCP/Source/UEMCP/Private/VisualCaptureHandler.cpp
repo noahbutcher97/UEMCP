@@ -51,6 +51,21 @@ namespace UEMCP
 			}
 			FString OutputFilePath;
 			Params->TryGetStringField(TEXT("output_path"), OutputFilePath);  // optional
+			if (!OutputFilePath.IsEmpty())
+			{
+				if (FPaths::IsRelative(OutputFilePath))
+				{
+					OutputFilePath = FPaths::Combine(FPaths::ProjectSavedDir(), OutputFilePath);
+				}
+				FString PathError;
+				FString ResolvedPath;
+				if (!ConfineOutputPathToProject(OutputFilePath, ResolvedPath, PathError))
+				{
+					BuildErrorResponse(OutResponse, PathError, TEXT("CAPTURE_PATH_OUTSIDE_PROJECT"));
+					return;
+				}
+				OutputFilePath = ResolvedPath;
+			}
 
 			int32 Width = 256;  Params->TryGetNumberField(TEXT("width"),  Width);
 			int32 Height = 256; Params->TryGetNumberField(TEXT("height"), Height);
@@ -117,18 +132,14 @@ namespace UEMCP
 			// JPEG inline but can preview file paths.
 			if (!OutputFilePath.IsEmpty())
 			{
-				if (FPaths::IsRelative(OutputFilePath))
-				{
-					OutputFilePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir(), OutputFilePath);
-				}
 				if (!FFileHelper::SaveArrayToFile(JpegBytes, *OutputFilePath))
 				{
-					UE_LOG(LogTemp, Warning, TEXT("get_asset_preview_render: failed to write JPEG to '%s'"), *OutputFilePath);
+					BuildErrorResponse(OutResponse,
+						FString::Printf(TEXT("Failed to write JPEG to '%s'"), *OutputFilePath),
+						TEXT("FILE_WRITE_FAILED"));
+					return;
 				}
-				else
-				{
-					Result->SetStringField(TEXT("file_path"), OutputFilePath);
-				}
+				Result->SetStringField(TEXT("file_path"), OutputFilePath);
 			}
 
 			if (bReturnBase64)

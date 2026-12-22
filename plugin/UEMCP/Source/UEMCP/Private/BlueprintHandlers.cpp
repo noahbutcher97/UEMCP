@@ -896,7 +896,7 @@ namespace UEMCP
 				const bool bInteger = bPlainByte || Category == UEdGraphSchema_K2::PC_Int || Category == UEdGraphSchema_K2::PC_Int64;
 				if (Pin.PinType.PinSubCategoryObject == TBaseStructure<FVector>::Get())
 				{
-					FVector Vector;
+					FVector Vector = FVector::ZeroVector;
 					if (Value->Type == EJson::Array)
 					{
 						const TArray<TSharedPtr<FJsonValue>>& XYZ = Value->AsArray();

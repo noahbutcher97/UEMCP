@@ -1114,6 +1114,16 @@ export async function listLevelActors(projectRoot, params) {
 const ALL_DEFAULTS_NOTE = 'This export was read to its end and saves no property values: every property is at its class default. '
   + 'Class defaults are not stored in this package; read them from the class default object or a live editor.';
 
+// A struct is saved as its own list of differences, so one with no changed
+// field reads as {}. Maps, sets and arrays read as arrays, and a failed struct
+// is listed in unsupported, so {} has no other meaning.
+const STRUCT_DEFAULTS_NOTE = 'These structs were read to their end and save no field values, so each reads as {}. '
+  + "Their fields keep the struct type's defaults, which are not stored in this package.";
+
+function isEmptyStruct(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
+}
+
 /**
  * read_asset_properties — Read serialized UPROPERTY values from a specific
  * export in a .uasset/.umap.
@@ -1211,6 +1221,11 @@ export async function readAssetProperties(projectRoot, params) {
     result.requested_properties = buildRequestedPropertyRows(requestedPropertyNames, parsed);
   }
   if (parsed.terminated && parsed.propertyCount === 0) result.note = ALL_DEFAULTS_NOTE;
+  const defaultStructs = Object.entries(filtered.properties).filter(([, value]) => isEmptyStruct(value)).map(([name]) => name);
+  if (defaultStructs.length > 0) {
+    result.structs_at_defaults = defaultStructs;
+    result.structs_at_defaults_note = STRUCT_DEFAULTS_NOTE;
+  }
 
   if (includeSubobjects) {
     const parsedSubobjects = new Map();

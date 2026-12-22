@@ -3,6 +3,7 @@
 #include "GraphActionAuthoring.h"
 #include "MCPResponseBuilder.h"
 #include "MCPThreadMarshal.h"
+#include "UEMCPEditorIdentity.h"
 #include "Logging/LogMacros.h"
 
 // M-enhance CP3 handler registration
@@ -154,7 +155,7 @@ namespace UEMCP
 				TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 				Result->SetStringField(TEXT("message"), TEXT("pong"));
 				Result->SetStringField(TEXT("server"), TEXT("uemcp"));
-				Result->SetNumberField(TEXT("port"),    55558);
+				Result->SetNumberField(TEXT("port"),    GetDefault<UUEMCPEditorIdentity>()->Identity.TcpPort);
 				Result->SetStringField(TEXT("version"), TEXT("0.1.0"));
 				BuildSuccessResponse(OutResponse, Result);
 			});

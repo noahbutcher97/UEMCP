@@ -37,8 +37,11 @@ const level = [
 const data = [
   /* 1 */ { name: 'DA_Owned', className: 'DataAsset', objectFlags: 0x1 | 0x2 | 0x8, properties: { Count: { int: 7 } } },
   /* 2 */ { name: 'Untouched', className: 'DataAsset', outer: 1, objectFlags: 0x40 },
+  // A struct saved with no field of its own.
+  /* 3 */ { name: 'Structs', className: 'DataAsset', outer: 1, properties: {
+    Same: { struct: 'OwnedSettings', fields: {} }, Changed: { struct: 'OwnedSettings', fields: { Count: { int: 3 } } } } },
   // One good tag, then a tag whose name index is out of range.
-  /* 3 */ { name: 'Cut', className: 'DataAsset', outer: 1, body: fname => Buffer.concat([
+  /* 4 */ { name: 'Cut', className: 'DataAsset', outer: 1, body: fname => Buffer.concat([
     fname('Before'), fname('IntProperty'), i32(4), i32(0), Buffer.from([0]), i32(5),
     i32(0x7fffff), i32(0), fname('IntProperty'), i32(4), i32(0), Buffer.from([0]), i32(5)]) },
 ];
@@ -74,12 +77,19 @@ try {
   });
   await check('list_asset_exports names the object flags', async () => {
     const { exports } = await executeOfflineTool('list_asset_exports', { asset_path: '/Game/DA_Owned' }, root);
-    assert.deepEqual(exports.map(e => e.object_flags.length), [3, 1, 0]);
+    assert.deepEqual(exports.map(e => e.object_flags.length), [3, 1, 0, 0]);
     assert.ok(exports[0].object_flags.every(flag => /^RF_/.test(flag)));
   });
   await check('an export with no saved properties says so', async () => {
     assert.match((await properties('Untouched')).note, /default/);
     assert.equal((await properties('DA_Owned')).note, undefined);
+  });
+  await check('a struct with no saved field is named as default, not left as a bare {}', async () => {
+    const structs = await properties('Structs');
+    assert.deepEqual(structs.properties, { Same: {}, Changed: { Count: 3 } });
+    assert.deepEqual(structs.structs_at_defaults, ['Same']);
+    assert.match(structs.structs_at_defaults_note, /default/);
+    assert.equal((await properties('DA_Owned')).structs_at_defaults, undefined);
   });
   await check('a property after a broken stream is unread, not a default', async () => {
     const cut = await properties('Cut', ['Before', 'After']);

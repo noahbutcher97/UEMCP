@@ -159,7 +159,7 @@ bool FMCPServerRunnable::Init()
 
 uint32 FMCPServerRunnable::Run()
 {
-	UEMCP_LOG("server thread started on port 55558");
+	UEMCP_LOG("server thread started");
 
 	while (bRunning)
 	{

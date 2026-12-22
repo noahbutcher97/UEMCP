@@ -247,7 +247,7 @@ toolsets:
           max_scan:          { type: number, required: false, description: "Max packages read (default 100000, cap 500000). Reaching it sets scan_complete false." }
       read_asset_properties:
         description: >-
-          Read serialized UPROPERTY values from a selected .uasset/.umap export. The default is the Blueprint CDO or primary asset export; use export_index from list_asset_exports when names are duplicated. Supports common scalar, reference, gameplay-tag, engine-struct, array, set, scalar-key map, and field-path values. Unsupported layouts return explicit markers and reason codes rather than being skipped. property_names adds one status row per requested name; unread means the export could not be read that far, which says nothing about the value. max_bytes bounds decoded payload and reports truncation. include_subobjects performs bounded same-package traversal with depth, row, and aggregate payload limits. Results prove serialized values only; absent fields do not prove inherited native or Blueprint defaults. Collision summaries appear only for serialized collision/profile/BodyInstance data.
+          Read serialized UPROPERTY values from a selected .uasset/.umap export. The default is the Blueprint CDO or primary asset export; use export_index from list_asset_exports when names are duplicated. Supports common scalar, reference, gameplay-tag, engine-struct, array, set, scalar-key map, and field-path values. Unsupported layouts return explicit markers and reason codes rather than being skipped. property_names adds one status row per requested name; unread means the export could not be read that far, which says nothing about the value. max_bytes bounds decoded payload and reports truncation. include_subobjects performs bounded same-package traversal with depth, row, and aggregate payload limits. structs_at_defaults names structs that save no field and so read as {}. Results prove serialized values only; absent fields do not prove inherited native or Blueprint defaults. Collision summaries appear only for serialized collision/profile/BodyInstance data.
         params:
           asset_path:         { type: string, required: true, description: "/Game/... path (with or without extension) or project-relative Content/... path" }
           export_name:        { type: string, required: false, description: "Target export objectName. Mutually exclusive with export_index; ambiguous when duplicate export names exist." }
@@ -557,7 +557,7 @@ toolsets:
         description: Capture editor viewport to PNG file
         note: Legacy — get_viewport_screenshot in visual-capture returns inline base64
         params:
-          filepath:     { type: string, required: true, description: "Output file path (.png appended if missing)" }
+          filepath:     { type: string, required: true, description: "Output file path inside the project; relative paths start at the project folder (.png appended if missing)" }
           resolution_x: { type: number, required: false, description: "Screenshot width in pixels" }
           resolution_y: { type: number, required: false, description: "Screenshot height in pixels" }
 
@@ -2162,7 +2162,7 @@ toolsets:
           width:         { type: number, required: false, default: 256 }
           height:        { type: number, required: false, default: 256 }
           return_base64: { type: boolean, required: false, default: true }
-          output_path:   { type: string, required: false }
+          output_path:   { type: string, required: false, description: "Also write the JPEG here. Must be inside the project; relative paths start at Saved/" }
       list_asset_editor_tabs:
         status: shipped
         availability_layer: tcp-55558
