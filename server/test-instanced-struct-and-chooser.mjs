@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parsePropertyReadBuffer } from './offline-core.mjs';
 import { Cursor, readExportProperties, readPropertyTag } from './uasset-parser.mjs';
+import { handleMapProperty } from './uasset-structs.mjs';
 import { assembleRawChooser } from './raw-chooser-inspection.mjs';
 import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } from './test-helpers.mjs';
 import { readPackageInspection } from './raw-package-inspection.mjs';
@@ -82,6 +83,17 @@ const opaqueResult = parseAsset(opaque);
 t.assert(opaqueResult.properties.Values[1].reason === 'unsupported_instance_type' && opaqueResult.properties.Values[1].unsupported === true
   && opaqueResult.properties.Values[3].value.FilePath === 'Authoring/After.txt', 'an opaque instance is refused without losing later elements');
 t.assert(opaqueResult.unsupported[0]?.field_path === 'Values[1]', 'the refusal points to the exact element');
+// A map key that could be a name or a byte is read both ways. What the wrong
+// way made of the value must not be reported against the right one.
+const mapBody = Buffer.alloc(24);
+[0, 1, 1, 2, 0, 0].forEach((value, at) => mapBody.writeInt32LE(value, at * 4)); // removed, count, key 'Owned_1', empty instance
+const instanceIssues = [];
+const map = handleMapProperty(new Cursor(mapBody), { type: 'MapProperty', size: 24, flags: 0, typeParams: [
+  { name: 'ByteProperty', params: [{ name: 'EOwned' }] },
+  { name: 'StructProperty', params: [{ name: 'InstancedStruct', params: [{ name: '/Script/CoreUObject' }] }] },
+] }, ['None', 'Owned'], { ...ctx, instanceIssues, rootProperty: 'Values', fieldPath: 'Values' });
+t.assert(isDeepStrictEqual(map, [{ key: 'Owned_1', value: { type: null, value: null } }]) && instanceIssues.length === 0,
+  'a rejected map layout leaves no refusal behind', JSON.stringify({ map, instanceIssues }));
 const shadow = parsePropertyReadBuffer(da);
 const fp = shadow.imports.find(i => i.objectName === 'FilePath');
 fp.outerIndex = -1 - shadow.imports.findIndex(i => i.objectName === '/Script/UEMCPFixture');

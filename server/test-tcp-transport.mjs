@@ -2317,7 +2317,7 @@ const lifecycleFailures = [];
     && timeoutError.details?.timeoutKind === 'inactivity',
   'socket inactivity event maps to RESPONSE_TIMEOUT/inactivity');
   runner.assert(timeoutError?.details?.connected === true
-    && /accepted the connection but did not reply/.test(timeoutError.message),
+    && /connection was established but no reply arrived/.test(timeoutError.message),
   'a silent listener reads as a busy editor, not a missing one', timeoutError?.message);
   runner.assert(clientSocket?.destroyed === true
     && commandMetrics(manager, type).length === 1,

@@ -88,7 +88,7 @@ export const PROJECT_ERROR_OUTPUT_SHAPE = {
 export const WAIT_FOR_EDITOR_OUTPUT_SHAPE = {
   ok: z.boolean(),
   ready: z.boolean(),
-  phase: z.enum(['no_editor_process', 'wrong_project', 'ready', 'identity_mismatch', 'initializing', 'transport_ready']),
+  phase: z.enum(['no_editor_process', 'wrong_project', 'ready', 'identity_mismatch', 'initializing', 'transport_ready', 'attachment_changed']),
   effective_timeout_ms: z.number().int().nonnegative(),
   elapsed_ms: z.number().nonnegative(),
   attempts: z.number().int().nonnegative(),

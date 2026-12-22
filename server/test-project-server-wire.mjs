@@ -1203,6 +1203,8 @@ await runCase('connection_info names real ports, and a changed project port is a
         `[/Script/RemoteControlCommon.RemoteControlSettings]\nRemoteControlHttpServerPort=${http}\n`);
     };
     const dialled = [];
+    let onDial = null;
+    let refusal = null;
     const { app, transport } = await createWireApp({
       cwd: root,
       processInspector: () => [
@@ -1210,6 +1212,8 @@ await runCase('connection_info names real ports, and a changed project port is a
       ],
       tcpCommandFn: async (port, type) => {
         dialled.push(port);
+        onDial?.();
+        if (refusal && type !== 'ping' && type !== 'get_editor_state') return refusal;
         return { status: 'success', result: type === 'get_editor_state'
           ? { uproject_path: project.uprojectPath, project_name: 'PortProject', world_path: '/Game/M' } : {} };
       },
@@ -1247,6 +1251,19 @@ await runCase('connection_info names real ports, and a changed project port is a
     t.assert(dialled.every(port => port === 56020), `the wait dials the current port (got ${dialled})`);
     t.assert(waited.ready === true && waited.next_step?.tool === 'connection_info' && /connection_info/.test(waited.hint),
       'a ready but unchecked editor names the identity check');
+
+    // Another call adopts new ports while this wait is still on the old ones.
+    onDial = () => { onDial = null; writePorts(56030); app.connectionManager.reloadProjectTransport(); };
+    const overtaken = parseTextResult(await callTool(transport, 'wait_for_editor', { timeout_ms: 1000 }));
+    t.assert(overtaken.ready === false && overtaken.phase === 'attachment_changed' && /wait_for_editor again/.test(overtaken.hint),
+      `a wait on the old port does not report the new one as ready (got ${JSON.stringify(overtaken)})`);
+
+    await info({ force_reconnect: true });
+    await callTool(transport, 'enable_toolset', { toolsets: ['actors'] });
+    refusal = { status: 'error', code: 'CAPTURE_PATH_OUTSIDE_PROJECT', message: 'The path leaves the project directory' };
+    const refused = await callTool(transport, 'take_screenshot', { filepath: '../x.png' });
+    t.assert(refused.result?.isError && /leaves the project directory \[CAPTURE_PATH_OUTSIDE_PROJECT\]$/.test(refused.result.content[0].text),
+      `a refusal carries the code the tool description names (got ${JSON.stringify(refused)})`);
 
     await app.server.close();
   } finally {

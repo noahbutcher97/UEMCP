@@ -196,6 +196,8 @@ const t = new TestRunner('editor readiness');
     const hint = readinessHint({ ready: true, phase: 'ready', next_step: step });
     t.assert(/connection_info/.test(hint) && !/can be used/.test(hint), `the hint names the check instead of claiming readiness (got: ${hint})`);
   }
+  const stale = remainingLivePrerequisite({ ...verified, deployFreshnessState: 'stale' });
+  t.assert(/DEPLOY_STALE/.test(stale?.reason) && /rebuild/.test(stale.reason), 'a stale plugin build is named before an edit fails on it');
   t.assert(remainingLivePrerequisite({ ...verified, identity: null })?.tool === 'attach_project', 'no project asks for attachment');
 }
 

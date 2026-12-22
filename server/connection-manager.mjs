@@ -630,6 +630,22 @@ function unknownCommandHint(wireError) {
   return ' Next action: call find_tools to locate the public wrapper, or inspect tools.yaml wire_type mappings; do not use raw TCP command names as the primary workflow.';
 }
 
+/**
+ * The attachment changed while a command was running. The reply describes the
+ * earlier editor, so it is no answer for the current project, but the command
+ * did run there: say so, or a caller repeats a write that already landed.
+ */
+function makeOrphanedReplyError(transport, port, reply) {
+  const wireError = extractWireError(reply);
+  const outcome = wireError ? `reported an error: ${wireError.message}` : 'reported success';
+  const err = new Error(`Project context changed during ${transport} request. The command had already been sent to the earlier editor on port ${port}, which ${outcome}. `
+    + 'Its reply is not used for the current project. Check the effect in that editor before you repeat a write.');
+  err.code = 'PROJECT_CONTEXT_CHANGED_AFTER_DISPATCH';
+  err.commandOutcome = wireError ? 'error' : 'success';
+  err.wireResponse = reply;
+  return err;
+}
+
 function makeLayerWireError(layerKey, wireError, wireResponse) {
   const err = new Error(`${layerKey}: ${wireError.message}${unknownCommandHint(wireError)}`);
   err.layer = layerKey;
@@ -842,6 +858,11 @@ export class ConnectionManager {
     return {};
   }
 
+  /** Changes whenever the attached project or its ports do. */
+  getAttachmentGeneration() {
+    return this._attachmentGeneration;
+  }
+
   /**
    * @returns {string}
    */
@@ -1016,7 +1037,7 @@ export class ConnectionManager {
         dispatchTimeoutMs,
         metrics
       );
-      if (generation !== this._attachmentGeneration) throw new Error('Project context changed during TCP request');
+      if (generation !== this._attachmentGeneration) throw makeOrphanedReplyError('TCP', port, result);
 
       // Normalize error responses — P0-1 (audit 2026-04-12). Three formats exist on the
       // wire; the bridge catches two and leaks the third as a success-wrapped payload.
@@ -1088,7 +1109,7 @@ export class ConnectionManager {
       // Pass the agent only when the recycle flag is on. When the mock seam
       // (config.httpCommandFn) is in use, the agent argument is ignored.
       const result = await httpFn(port, method, path, body, timeoutMs, this._rcAgent || undefined);
-      if (generation !== this._attachmentGeneration) throw new Error('Project context changed during HTTP request');
+      if (generation !== this._attachmentGeneration) throw makeOrphanedReplyError('HTTP', port, result);
 
       const wireError = extractWireError(result);
       if (wireError !== null) {
@@ -1444,59 +1465,56 @@ export class ConnectionManager {
 
   async _probeLayer(layerKey) {
     const layer = this.layers[layerKey];
-    if (this._projectTransportError && layerKey !== 'offline') {
-      layer.status = LayerStatus.UNAVAILABLE; layer.error = this._projectTransportError.message; layer.lastCheck = Date.now(); return false;
-    }
-    layer.status = LayerStatus.CONNECTING;
-
-    try {
-      if (layerKey === 'offline') {
+    if (layerKey === 'offline') {
+      layer.status = LayerStatus.CONNECTING;
+      try {
         return await this.checkOfflineAvailable();
+      } catch (err) {
+        return this._recordProbe(layer, err.message);
       }
-
-      const tcpFn = this._tcpCommandFn || tcpCommand;
-
-      if (layerKey === 'tcp-55558') {
-        await tcpFn(this.config.tcpPortCustom, 'ping', {}, 3000);
-        layer.status = LayerStatus.AVAILABLE;
-        layer.lastCheck = Date.now();
-        layer.error = undefined;
-        return true;
-      }
-
-      if (layerKey === 'http-30010') {
-        // RC health check: HEAD/GET against /remote/presets (read-only, fast,
-        // available on any RC install). Non-2xx or transport error → unavailable.
-        const httpFn = this._httpCommandFn || httpCommand;
-        const port = this.config.rcPort || 30010;
-        try {
-          const res = await httpFn(port, 'GET', '/remote/presets', null, 3000);
-          // extractWireError handles the {success:false, _httpStatus} shape from httpCommand.
-          if (extractWireError(res) !== null) {
-            layer.status = LayerStatus.UNAVAILABLE;
-            layer.error = `RC returned error shape: ${JSON.stringify(res).slice(0, 120)}`;
-            layer.lastCheck = Date.now();
-            return false;
-          }
-          await this._verifyHttpOwner(httpFn, port, 3000);
-          layer.status = LayerStatus.AVAILABLE;
-          layer.lastCheck = Date.now();
-          layer.error = undefined;
-          return true;
-        } catch (err) {
-          layer.status = LayerStatus.UNAVAILABLE;
-          layer.error = err.message;
-          layer.lastCheck = Date.now();
-          return false;
-        }
-      }
-
-      return false;
-    } catch (err) {
-      layer.status = LayerStatus.UNAVAILABLE;
-      layer.error = err.message;
-      layer.lastCheck = Date.now();
-      return false;
     }
+    if (this._projectTransportError) return this._recordProbe(layer, this._projectTransportError.message);
+
+    // A probe answers for the ports it dialled. When those change before it
+    // finishes, its result must not describe the new ones.
+    const generation = this._attachmentGeneration;
+    layer.status = LayerStatus.CONNECTING;
+    let failure;
+    try {
+      failure = await this._probeFailure(layerKey);
+    } catch (err) {
+      failure = err.message;
+    }
+    if (generation !== this._attachmentGeneration) return false;
+    return this._recordProbe(layer, failure);
+  }
+
+  /** @returns {boolean} whether the layer is available */
+  _recordProbe(layer, failure) {
+    layer.status = failure === undefined ? LayerStatus.AVAILABLE : LayerStatus.UNAVAILABLE;
+    layer.error = failure;
+    layer.lastCheck = Date.now();
+    return failure === undefined;
+  }
+
+  /** Dial a live layer. Returns what went wrong, or undefined when it answered. */
+  async _probeFailure(layerKey) {
+    if (layerKey === 'tcp-55558') {
+      const tcpFn = this._tcpCommandFn || tcpCommand;
+      await tcpFn(this.config.tcpPortCustom, 'ping', {}, 3000);
+      return undefined;
+    }
+    if (layerKey === 'http-30010') {
+      // RC health check: GET /remote/presets (read-only, fast, available on
+      // any RC install). Non-2xx or transport error → unavailable.
+      const httpFn = this._httpCommandFn || httpCommand;
+      const port = this.config.rcPort || 30010;
+      const res = await httpFn(port, 'GET', '/remote/presets', null, 3000);
+      // extractWireError handles the {success:false, _httpStatus} shape from httpCommand.
+      if (extractWireError(res) !== null) return `RC returned error shape: ${JSON.stringify(res).slice(0, 120)}`;
+      await this._verifyHttpOwner(httpFn, port, 3000);
+      return undefined;
+    }
+    return `No probe for layer ${layerKey}`;
   }
 }

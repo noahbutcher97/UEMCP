@@ -208,6 +208,12 @@ function createConfig(env = {}) {
   };
 }
 
+/** Tool docs name error codes, so the text carries the code when the message doesn't. */
+function errorCodeSuffix(err) {
+  if (typeof err.code !== 'string' || String(err.message).includes(err.code)) return '';
+  return ` [${err.code}]`;
+}
+
 function structuredResult(payload) {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -340,7 +346,7 @@ function registerToolGroup(server, toolsetManager, projectContext, log, dispatch
             return structuredResult({ ok: false, code: err.code, message: err.message });
           }
           return {
-            content: [{ type: 'text', text: `Error in ${name}: ${err.message}` }],
+            content: [{ type: 'text', text: `Error in ${name}: ${err.message}${errorCodeSuffix(err)}` }],
             isError: true,
           };
         }
@@ -628,13 +634,19 @@ export async function createUemcpServer(options = {}) {
         // EN-25: a listener that answers for another project is not readiness.
         attachedUproject,
       });
-      const outcome = await waitForEditorReady({
+      const generation = connectionManager.getAttachmentGeneration();
+      let outcome = await waitForEditorReady({
         listProcesses: () => editorProcesses,
         attachedUproject,
         probe,
         timeoutMs,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       });
+      // Another call can attach a project or adopt new ports during the wait.
+      // This answer is then about an editor the session no longer uses.
+      if (generation !== connectionManager.getAttachmentGeneration()) {
+        outcome = { ...outcome, ready: false, phase: 'attachment_changed', editor: null };
+      }
       const nextStep = outcome.ready ? remainingLivePrerequisite(projectContext) : null;
       return managementResult({
         ok: true,

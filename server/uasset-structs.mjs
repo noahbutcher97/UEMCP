@@ -310,28 +310,35 @@ function readKnownFName(cur, names) {
  * payload exactly. Two exact fits with different answers are ambiguous, and
  * an ambiguous read is refused rather than guessed.
  */
-function readExactLayout(cur, attempts) {
+function readExactLayout(cur, attempts, opts) {
   const start = cur.tell();
   let match = null;
   let refusal = null;
   for (const attempt of attempts) {
     cur.seek(start);
+    const reported = opts.instanceIssues?.length;
+    // What a rejected layout reported was read from the wrong bytes.
+    const reject = marker => {
+      if (opts.instanceIssues) opts.instanceIssues.length = reported;
+      refusal ??= marker;
+    };
     let value;
     try {
       value = attempt();
     } catch (err) {
       if (attempts.length === 1) throw err;
-      refusal ??= { __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch };
+      reject({ __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch });
       continue;
     }
-    if (value?.__unsupported__) { refusal ??= value; continue; }
+    if (value?.__unsupported__) { reject(value); continue; }
     if (cur.remaining()) {
-      refusal ??= { __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch };
+      reject({ __unsupported__: true, reason: CONTAINER_REASONS.containerPayloadSizeMismatch });
       continue;
     }
     if (match && !sameValue(match.value, value)) {
       return { __unsupported__: true, reason: CONTAINER_REASONS.containerLayoutAmbiguous };
     }
+    if (match && opts.instanceIssues) opts.instanceIssues.length = reported;
     match ??= { value };
   }
   if (!match) return refusal;
@@ -371,7 +378,7 @@ function readArrayElements(cur, outerTag, count, innerTypeParams, names, opts) {
       elements.push(el);
     }
     return elements;
-  }));
+  }), opts);
   if (value?.reason === CONTAINER_REASONS.taggedStructTerminatorMissing && (outerTag.flags & HAS_BINARY_NATIVE)) {
     return { __unsupported__: true, reason: CONTAINER_REASONS.complexElementContainer, inner_type: structName };
   }
@@ -460,7 +467,7 @@ function readMapPropertyBody(cur, tag, names, opts) {
     }
     return entries;
   }));
-  return readExactLayout(cur, attempts);
+  return readExactLayout(cur, attempts, opts);
 }
 
 export function handleMapProperty(cur, tag, names, opts) {

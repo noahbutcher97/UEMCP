@@ -2,9 +2,10 @@
 // Level actor transforms and classes, export flags, and the difference between
 // a property left at its default and one the reader never reached.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { executeOfflineTool } from './offline-tools.mjs';
+import { parsePropertyReadBuffer } from './offline-core.mjs';
 import { buildExportPackage } from './fixtures/synthetic-exports.mjs';
 import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } from './test-helpers.mjs';
 
@@ -74,6 +75,30 @@ try {
     assert.equal(actor('Info_0').transform_unresolved, 'no_root_component_saved');
     assert.equal(actor('Odd_0').transform_status, 'unresolved');
     assert.equal(actor('Odd_0').transform, null);
+  });
+  await check('one unreadable root component costs that actor its transform, not the page', async () => {
+    const path = join(root, 'Content', 'L_Broken.umap');
+    const bytes = buildExportPackage({ packageName: '/Game/L_Broken', assetClass: '/Script/Engine.World', exports: level });
+    const offset = (await executeOfflineTool('list_asset_exports', { asset_path: '/Game/L_Owned' }, root)).exports[4].serialOffset
+      ?? parsePropertyReadBuffer(bytes).exports[4].serialOffset;
+    const field = Buffer.alloc(8);
+    field.writeBigInt64LE(BigInt(offset));
+    const at = bytes.indexOf(field);
+    assert.equal(bytes.indexOf(field, at + 1), -1, 'the offset is stored once');
+    bytes.writeBigInt64LE(-1n, at);
+    writeFileSync(path, bytes);
+    try {
+      const page = await executeOfflineTool('list_level_actors', { asset_path: '/Game/L_Broken' }, root);
+      const named = name => page.actors.find(a => a.name === name);
+      assert.equal(named('BP_Hero_C_0').transform_unresolved, 'export_unreadable');
+      assert.deepEqual(named('Light_0').transform.location, [0, 0, 50]);
+    } finally {
+      rmSync(path);
+    }
+  });
+  await check('a fractional max_scan is a whole number of files', async () => {
+    const scan = await executeOfflineTool('query_asset_registry', { max_scan: 1.5 }, root);
+    assert.equal(scan.results.length, 1);
   });
   await check('list_asset_exports names the object flags', async () => {
     const { exports } = await executeOfflineTool('list_asset_exports', { asset_path: '/Game/DA_Owned' }, root);

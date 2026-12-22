@@ -88,6 +88,21 @@ try {
         properties: { FunctionReference: member('Jump'), ...guid(5) }, pins: [pin(1, 'execute')] },
     ] }));
 
+  writeFileSync(join(root, 'Content', 'ABP_Cut.uasset'),
+    buildExportPackage({ packageName: '/Game/ABP_Cut', assetClass: '/Script/Engine.AnimBlueprint', exports: [
+      { name: 'ABP_Cut', className: 'AnimBlueprint', properties: { FunctionGraphs: { objects: [2] } } },
+      { name: 'AnimGraph', className: 'AnimationGraph', outer: 1 },
+      { name: 'AnimGraphNode_Slot_0', className: 'AnimGraphNode_Slot', outer: 2,
+        body: fname => { const bad = fname('IntProperty'); bad.writeInt32LE(0x7fffff); return Buffer.concat([bad, Buffer.alloc(32)]); } },
+    ] }));
+  writeFileSync(join(root, 'Content', 'BP_Large.uasset'),
+    buildExportPackage({ packageName: '/Game/BP_Large', assetClass: '/Script/Engine.Blueprint', exports: [
+      { name: 'BP_Large', className: 'Blueprint', properties: { UbergraphPages: { objects: [2] } } },
+      { name: 'EventGraph', className: 'EdGraph', outer: 1 },
+      ...Array.from({ length: 1005 }, (_, i) => ({ name: `K2Node_CallFunction_${i}`, className: 'K2Node_CallFunction', outer: 2,
+        properties: { FunctionReference: member('Many') } })),
+    ] }));
+
   await check('find_blueprint_nodes returns every node class with its owning graph', async () => {
     const all = await query('find_blueprint_nodes');
     assert.equal(all.total_matched, 14);
@@ -179,6 +194,17 @@ try {
   await check('an animation node with no saved settings says they are class defaults', async () => {
     assert.equal((await query('bp_show_node', { node_id: 12 })).node.node_settings, 'class_defaults');
     assert.equal((await query('bp_show_node', { node_id: 7 })).node.node_settings, undefined);
+  });
+  await check('an animation node whose properties broke off is not called default', async () => {
+    const { node } = await executeOfflineTool('bp_show_node', { asset_path: '/Game/ABP_Cut', node_id: 3 }, root);
+    assert.equal(node.node_settings, undefined);
+    assert.ok(node.unsupported_properties.length > 0);
+  });
+  await check('a bulk search returns every matching node of a very large Blueprint', async () => {
+    const { results: [row] } = await executeOfflineTool('find_blueprint_nodes_bulk',
+      { path_prefix: '/Game', member_name: 'Many', include_nodes: true }, root);
+    assert.equal(row.match_count, 1005);
+    assert.equal(row.nodes.length, 1005);
   });
 } finally {
   cleanupCanonicalScratchRoot(root, prefix);

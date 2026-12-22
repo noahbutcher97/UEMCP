@@ -23,7 +23,7 @@ import {
   parseAssetForPropertyRead,
   withAssetExistenceCheck,
 } from './offline-core.mjs';
-import { queryAssetRegistry } from './offline-asset-tools.mjs';
+import { queryAssetRegistry, streamFailure } from './offline-asset-tools.mjs';
 import {
   indexBlueprintGraphs,
   selectGraph,
@@ -175,8 +175,12 @@ function countClass(counts, className, amount = 1) {
 }
 
 export async function findBlueprintNodes(projectRoot, params) {
+  return queryBlueprintNodes(projectRoot, params, Math.max(1, Math.min(params.limit ?? 100, 1000)));
+}
+
+/** The query itself, with the page size the caller decided on. */
+async function queryBlueprintNodes(projectRoot, params, limit) {
   const assetPath = params.asset_path;
-  const limit = Math.max(1, Math.min(params.limit ?? 100, 1000));
   const offset = Math.max(0, params.offset ?? 0);
 
   const ctx = await parseAssetForPropertyRead(projectRoot, assetPath);
@@ -313,17 +317,15 @@ export async function findBlueprintNodesBulk(projectRoot, params) {
 
   for (const bpPath of bpPaths) {
     try {
-      // Invoke the single-BP handler with a high internal limit so we
-      // capture all matches (we aggregate the count, then page at bulk
-      // level). 10000 comfortably exceeds any real BP's skeletal count.
-      const single = await findBlueprintNodes(projectRoot, {
+      // Every match of this Blueprint: paging happens over Blueprints, so a
+      // per-Blueprint cap would drop node rows without saying so.
+      const single = await queryBlueprintNodes(projectRoot, {
         asset_path: bpPath,
         node_class: filter.node_class,
         member_name: filter.member_name,
         target_class: filter.target_class,
-        limit: 10000,
         offset: 0,
-      });
+      }, Infinity);
       if (single.total_matched === 0) continue;
 
       const row = { path: bpPath, match_count: single.total_matched };
@@ -589,7 +591,7 @@ function parseNodeShape(ctx, exportEntry, exportIndex) {
   try {
     parsed = readExportProperties(buf, exportEntry, names, ctx);
   } catch {
-    parsed = { properties: {}, unsupported: [] };
+    parsed = { properties: {}, unsupported: [{ name: '__stream__', reason: 'export_unreadable' }] };
   }
   const props = parsed.properties;
   const className = resolvePackageIndex(exportEntry.classIndex, ctx.exports, ctx.imports, 'objectName');
@@ -601,7 +603,7 @@ function parseNodeShape(ctx, exportEntry, exportIndex) {
     ...extractSpatial(props),
   };
   if (className === 'EdGraphNode_Comment') Object.assign(row, extractCommentExtras(props));
-  return { row, rawProps: props, unsupported: parsed.unsupported };
+  return { row, rawProps: props, unsupported: parsed.unsupported, failure: streamFailure(parsed) };
 }
 
 /**
@@ -997,7 +999,7 @@ async function bpShowNode(projectRoot, params) {
     macro_path: semantics.macro_path ?? null,
     properties: shape.rawProps,
     ...(shape.unsupported.length ? { unsupported_properties: shape.unsupported } : {}),
-    ...(className?.startsWith('AnimGraphNode_') && !shape.rawProps.Node && !shape.unsupported.some(u => u.name === 'Node')
+    ...(className?.startsWith('AnimGraphNode_') && !shape.failure && !shape.rawProps.Node && !shape.unsupported.some(u => u.name === 'Node')
       ? { node_settings: 'class_defaults' } : {}),
     pins: pinsOut,
     ...(pinDataError ? { pin_data_error: pinDataError } : {}),

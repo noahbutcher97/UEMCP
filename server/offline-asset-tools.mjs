@@ -190,7 +190,7 @@ export async function queryAssetRegistry(projectRoot, params = {}, { matchesClas
   const reportSize = !compact || sortBySize || params.min_size_bytes !== undefined || params.max_size_bytes !== undefined;
   const maxBytes = Math.max(1, params.max_bytes ?? DEFAULT_REGISTRY_RESPONSE_BYTES);
   const limit = Math.max(1, Math.min(params.limit ?? 200, 2000));
-  const maxScan = Math.max(1, Math.min(params.max_scan ?? 5000, 20000));
+  const maxScan = Math.max(1, Math.min(Math.trunc(params.max_scan ?? 5000), 20000));
   const offset = Math.max(0, params.offset ?? 0);
 
   // Narrow the walk root when a path_prefix is supplied — avoids parsing
@@ -403,7 +403,7 @@ function buildRequestedPropertyRows(requestedNames, parsed) {
  * Why a property stream was not read to its end, or null when it was. Until
  * the terminator is seen, an absent property may simply not have been reached.
  */
-function streamFailure(parsed) {
+export function streamFailure(parsed) {
   const marker = (parsed.unsupported ?? []).find(m => m?.name === '__stream__');
   if (marker) return marker.reason;
   if (parsed.terminated !== false) return null;
@@ -994,8 +994,13 @@ function isPlacedActor(exportEntry, exports, imports) {
 
 /** Property rows of one component, or a reason they can't be trusted. */
 function readComponent(ctx, exportEntry) {
-  const parsed = readExportProperties(ctx.buf, exportEntry, ctx.names, ctx);
-  return { properties: parsed.properties, failure: streamFailure(parsed) };
+  try {
+    const parsed = readExportProperties(ctx.buf, exportEntry, ctx.names, ctx);
+    return { properties: parsed.properties, failure: streamFailure(parsed) };
+  } catch {
+    // One broken export must not take the rest of the level with it.
+    return { properties: {}, failure: 'export_unreadable' };
+  }
 }
 
 /**

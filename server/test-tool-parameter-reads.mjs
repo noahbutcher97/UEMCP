@@ -57,12 +57,21 @@ function registrations(sources) {
   return commands;
 }
 
+/** A mention of the name that isn't a field the command writes into its reply. */
+function readsName(text, name) {
+  const mention = `TEXT("${name}")`;
+  for (let at = text.indexOf(mention); at >= 0; at = text.indexOf(mention, at + 1)) {
+    if (!/\bSet\w*Field\(\s*$/.test(text.slice(0, at))) return true;
+  }
+  return false;
+}
+
 function readsParameter(entry, name, bodies) {
   const seen = new Set();
   const pending = [entry];
   while (pending.length > 0) {
     const text = pending.pop();
-    if (text.includes(`TEXT("${name}")`)) return true;
+    if (readsName(text, name)) return true;
     for (const [, word] of text.matchAll(/\b([A-Za-z_]\w*)\b/g)) {
       if (seen.has(word) || !bodies.has(word)) continue;
       seen.add(word);
@@ -87,6 +96,9 @@ check('the scan follows helpers and lambdas, and notices an unread name', () => 
   assert.equal(readsParameter(commands.get('one'), 'deep', bodies), true);
   assert.equal(readsParameter(commands.get('two'), 'deep', bodies), true);
   assert.equal(readsParameter(commands.get('one'), 'elsewhere', bodies), false);
+  const reply = 'Out->SetNumberField(TEXT("width"), Size.X);';
+  assert.equal(readsParameter(reply, 'width', bodies), false, 'a reply field is not a read');
+  assert.equal(readsParameter(`${reply} Params->TryGetNumberField(TEXT("width"), W);`, 'width', bodies), true);
 });
 
 const sources = ['Private', 'Public'].flatMap(folder => readdirSync(join(SOURCE, folder))

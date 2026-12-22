@@ -53,6 +53,26 @@ try {
     await Promise.all([assert.rejects(read, /context changed/), assert.rejects(write, /context changed/)]);
     assert.deepEqual(calls, [[56001, 'read']]);
   });
+  await check('a write that landed before the attachment changed says so', async () => {
+    for (const [reply, outcome] of [[{ success: true }, 'success'], [{ success: false, error: 'No such actor' }, 'error']]) {
+      let cm = null;
+      cm = new ConnectionManager({ ...defaults, tcpCommandFn: async () => { cm.setAttachedProject(b); return reply; } });
+      cm.setAttachedProject(a);
+      const error = await cm.send('tcp-55558', 'mutate', {}, { skipCache: true }).then(() => null, e => e);
+      assert.equal(error.code, 'PROJECT_CONTEXT_CHANGED_AFTER_DISPATCH');
+      assert.equal(error.commandOutcome, outcome);
+      assert.match(error.message, /56001.*before you repeat a write/);
+    }
+  });
+  await check('a probe of the old port does not describe the new one', async () => {
+    let cm = null;
+    cm = new ConnectionManager({ ...defaults, tcpCommandFn: async () => {
+      cm.setAttachedProject(b); cm.resetProjectScopedState(); return {};
+    } });
+    cm.setAttachedProject(a);
+    assert.equal(await cm.isLayerAvailable('tcp-55558', true), false);
+    assert.equal(cm.layers['tcp-55558'].status, 'unknown');
+  });
   await check('live smoke probes the selected project ports and rejects foreign TCP identity', async () => {
     const calls = []; let path = a.uprojectPath;
     const cm = createLiveSmokeConnectionManager(a.projectRoot, {}, { tcpCommandFn: async (port, type) => {

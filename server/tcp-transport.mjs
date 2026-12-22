@@ -68,15 +68,16 @@ function safeDetails(details) {
 
 /**
  * Say how far a timed-out call got. The editor answers one connection at a
- * time and runs every command on its game thread, so an accepted connection
- * with no reply points at a busy editor, not a missing listener.
+ * time and runs every command on its game thread, so a connection with no
+ * reply points at a busy editor, not a missing listener. The operating system
+ * completes the connection, so it is no proof that the plugin saw the call.
  */
 function timeoutExplanation({ connected, bytesReceived, timeoutMs }) {
   if (connected === undefined) return '';
   const limit = `${timeoutMs}ms`;
-  if (!connected) return `: nothing accepted the connection within ${limit}.`;
+  if (!connected) return `: no connection was established within ${limit}.`;
   if (bytesReceived > 0) return `: the reply started but did not finish within ${limit}.`;
-  return `: the editor accepted the connection but did not reply within ${limit}. `
+  return `: the connection was established but no reply arrived within ${limit}. `
     + 'Its game thread may be busy (loading, long frames, a capture) or still running an earlier call. '
     + 'The command may still finish, so check its effect before you repeat a write.';
 }

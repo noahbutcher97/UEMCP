@@ -82,6 +82,11 @@ const unresolved = Buffer.from(bytes);
 unresolved[ctx.exports[linkIndex - 1].serialOffset + 4] = 'X'.charCodeAt(0);
 const dangling = inspectRawRigVM(parsePropertyReadBuffer(unresolved), args);
 t.assert(!dangling.complete && dangling.issues.some(issue => issue.includes('unresolved link')), 'an unresolved endpoint is explicit');
+// A node list that can't be read leaves the saved links with nothing to attach to.
+const emptied = Buffer.from(incorrect);
+emptied.writeInt32LE(0, c.tell() - 4);
+const nodeless = inspectRawRigVM(parsePropertyReadBuffer(emptied), args);
+t.assert(!nodeless.complete && nodeless.issues.some(issue => issue.includes('unresolved link')), 'a graph without readable nodes still reports its dangling links');
 const full = inspectRawRigVM(ctx, args);
 t.assert(full.truncated === undefined && full.graph_summaries === undefined, 'a rig within budget has no truncation fields');
 const small = inspectRawRigVM(ctx, { ...args, max_pins: 2 });

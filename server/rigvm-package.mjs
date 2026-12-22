@@ -24,6 +24,8 @@ function fail(code, message) {
 // Response budgets. A rig past them is still inventoried graph by graph; only
 // the node, pin and link detail stops.
 const MAX_NODES = 1024, MAX_LINKS = 4096, MAX_TEXT_UNITS = 256 * 1024;
+// Bounds the call stack, far above any nesting a person authors.
+const MAX_GRAPH_DEPTH = 256;
 
 /** Thrown inside one node's or link's read when it no longer fits; never leaves this file. */
 class DetailBudgetReached extends Error {}
@@ -134,7 +136,7 @@ export function inspectRawRigVM(ctx, { asset_path: assetPath, max_pins: maxPins 
     return { source: pair.SourcePinPath, target: pair.TargetPinPath };
   }
 
-  function graph(ref, owner, parentPath) {
+  function graph(ref, owner, parentPath, depth = 0) {
     reporting = onlyGraph === undefined || onlyGraph === parentPath;
     const entry = owned(ref, owner, null, parentPath ?? 'RigVMClient');
     if (!entry) return;
@@ -170,7 +172,8 @@ export function inspectRawRigVM(ctx, { asset_path: assetPath, max_pins: maxPins 
       }
       if (nodeFields.ContainedGraph) nested.push([nodeFields.ContainedGraph, nodeRef.packageIndex, label]);
     }
-    for (const linkRef of wanted && returnedNodes.size > 0 ? linkRefs : []) {
+    // With no node returned, a link can only be judged when the budget isn't the reason.
+    for (const linkRef of wanted && (returnedNodes.size > 0 || !detailStopped) ? linkRefs : []) {
       const link = owned(linkRef, ref.packageIndex, linkClass, path);
       if (!link) continue;
       const pair = properties(link, path + '|' + link.objectName);
@@ -188,7 +191,12 @@ export function inspectRawRigVM(ctx, { asset_path: assetPath, max_pins: maxPins 
     }
     summaries.push({ path, node_count: nodeRefs.length, link_count: linkRefs.length,
       returned_nodes: nodes.length, returned_links: links.length });
-    for (const args of nested) graph(...args);
+    if (nested.length > 0 && depth >= MAX_GRAPH_DEPTH) {
+      reporting = true;
+      issues.add(path + ': graphs nested deeper than ' + MAX_GRAPH_DEPTH + ' levels are omitted');
+      return;
+    }
+    for (const args of nested) graph(...args, depth + 1);
   }
 
   const leaf = assetPath.split('/').pop();
