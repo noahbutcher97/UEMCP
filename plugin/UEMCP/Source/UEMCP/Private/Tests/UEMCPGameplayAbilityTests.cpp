@@ -97,7 +97,7 @@ bool FUEMCPGameplayAbilityAuthoring::RunTest(const FString&)
 {
 	using namespace UEMCP::GameplayAbilityTests;
 	FAsset Effect, Ability, Child, Denied;
-	Tests::FScopedFixtureHistory History;
+	UEMCP::Tests::FScopedFixtureHistory History;
 	if (!FindObject<UClass>(nullptr, TEXT("/Script/GameplayAbilities.GameplayEffect")))
 	{
 		TestEqual(TEXT("A project without the plugin gets a clear refusal"), FAsset::Code(Effect.Call(TEXT("get_gameplay_asset"))), FString(TEXT("GAMEPLAY_ABILITIES_DISABLED")));
