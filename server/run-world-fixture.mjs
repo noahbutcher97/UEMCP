@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { isCliEntry } from './cli-entry.mjs';
 import { createProcessRunner } from './deployment/process-runner.mjs';
 import { parseAutomationReport } from './native-test-report.mjs';
-import { prepareOwnedHostRuntime, validateOwnedHostIsolation } from './prepare-fixture-host.mjs';
+import { prepareOwnedHostRuntime, validateFixtureHost } from './prepare-fixture-host.mjs';
 import { main as runNative, stripBom } from './run-native-tests.mjs';
 
 export const WORLD_CASES = Object.freeze({
@@ -35,17 +35,20 @@ export function checkWorldStep(report, { name, error = null }) {
   return problems;
 }
 
-export async function runWorldFixture({ outputRoot, reportRoot, timeoutMs = 900000, native = runNative }) {
+export async function runWorldFixture({ outputRoot, reportRoot, timeoutMs = 900000, native = runNative, validate = validateFixtureHost,
+  prepareRuntime = prepareOwnedHostRuntime, processes = createProcessRunner({ defaultOutputLimitBytes: 8 * 1024 * 1024 }) }) {
   outputRoot = resolve(outputRoot);
   reportRoot = resolve(reportRoot);
-  const { engine } = validateOwnedHostIsolation({ outputRoot });
+  // A report kept from an earlier run could stand in for a case that never started.
+  if (existsSync(reportRoot)) throw new Error(`Report directory must be fresh and absent: ${reportRoot}`);
+  // The built DLL only speaks for this checkout while the staged source still matches it.
+  const { engine } = await validate({ outputRoot });
   const host = join(outputRoot, 'host');
   const supported = engine.build.MajorVersion === 5 && engine.build.MinorVersion === 6;
   const run = id();
   const stage = id();
   const saved = join(host, 'Saved/UEMCPWorld', run);
   const map = join(host, 'Content/__UEMCPWorld', run, 'L_PlacedActors.umap');
-  const processes = createProcessRunner({ defaultOutputLimitBytes: 8 * 1024 * 1024 });
   mkdirSync(reportRoot, { recursive: true });
   mkdirSync(saved, { recursive: true });
 
@@ -58,20 +61,25 @@ export async function runWorldFixture({ outputRoot, reportRoot, timeoutMs = 9000
         schema: 'owned-world-authority-v1', run_id: run, stage_id: stage, attempt_id: attempt, phase, project_dir: projectDir,
       }));
     }
-    const runtime = prepareOwnedHostRuntime({ outputRoot });
+    const runtime = prepareRuntime({ outputRoot });
+    let editor = null;
     const reportDir = join(reportRoot, label);
     const extra = [...runtime.args, `-UEMCPWorldRun=${run}`, `-UEMCPWorldStage=${stage}`,
       `-UEMCPWorldAttempt=${attempt}`, `-UEMCPWorldPhase=${phase}`];
     const code = await native(['--uproject', join(host, 'UEMCPFixture.uproject'), '--engine-root', engine.root,
       '--filter', WORLD_CASES[phase], '--timeout-ms', String(timeoutMs), '--report-dir', reportDir,
       ...extra.flatMap(arg => ['--extra-arg', arg])], {
-      runner: { run: (file, args, options) => processes.run(file, args, { ...options, env: runtime.env }) },
+      runner: { run: async (file, args, options) => (editor = await processes.run(file, args, { ...options, env: runtime.env })) },
     });
     const index = join(reportDir, 'index.json');
     if (!existsSync(index)) return { label, problems: [`no test report (runner exit ${code})`] };
     const problems = checkWorldStep(parseAutomationReport(JSON.parse(stripBom(readFileSync(index, 'utf8')))), { name: WORLD_CASES[phase], error });
-    if ((code === 0) !== (error === null)) problems.push(`unexpected runner exit ${code}`);
-    return { label, problems };
+    // The refusal is in the report before the editor quits, so a hang or crash after it must not count.
+    if (editor?.status !== 'exited') problems.push(`editor did not finish: ${editor?.status ?? 'not started'}`);
+    // Unreal exits 255 after a failed automation test; a crash exits with something else.
+    else if (editor.exitCode !== (error === null ? 0 : 255)) problems.push(`unexpected editor exit ${editor.exitCode}`);
+    if (code !== (error === null ? 0 : 1)) problems.push(`unexpected runner exit ${code}`);
+    return { label, problems, editorExitCode: editor?.exitCode ?? null };
   }
 
   const steps = [];
@@ -92,6 +100,8 @@ export async function runWorldFixture({ outputRoot, reportRoot, timeoutMs = 9000
       if (digest(map) !== authored) steps.push({ label: 'map unchanged', problems: ['the authored map changed after it was saved'] });
     }
   }
+  try { await validate({ outputRoot, worldRun: run }); }
+  catch (error) { steps.push({ label: 'stage unchanged', problems: [error.message] }); }
   const result = { engine: engine.build, supported, run, steps, mapSha256: digest(map), passed: steps.every(entry => entry.problems.length === 0) };
   writeFileSync(join(reportRoot, 'world-fixture.json'), JSON.stringify(result, null, 2) + '\n');
   return result;

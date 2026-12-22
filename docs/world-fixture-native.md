@@ -16,10 +16,13 @@ This is discovery admission, not launch authority. Exact requests remain discove
 Stage and build the [owned host](fixture-host.md) for the engine first, then:
 
 ```powershell
+$reports = Join-Path (Split-Path $stage) "world-$(New-Guid)"
 node server/run-world-fixture.mjs --output-root $stage --report-dir $reports
 ```
 
 On UE 5.6 it checks that authoring is refused without an authority file, authors a map, reads it back in a second editor process, and checks that a second author run is refused and leaves the map unchanged. On any other engine it requires both cases to fail with the unsupported-engine message. `world-fixture.json` in the report directory holds the result of each step.
+
+The report directory must not exist yet. The stage must match the checkout before the first editor starts and after the last one ends, so use a new stage after any source edit or an earlier author run. A step fails if its editor times out or does not start, even when the report it left behind looks right.
 
 ## Supervisor prerequisites
 

@@ -1,7 +1,9 @@
 // Portable source contracts and required-report controls. Never builds or starts Unreal.
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { TestRunner } from './test-helpers.mjs';
-import { checkWorldStep, WORLD_CASES } from './run-world-fixture.mjs';
+import { checkWorldStep, runWorldFixture, WORLD_CASES } from './run-world-fixture.mjs';
 import { parseAutomationReport, reportExitCode, reportProblems } from './native-test-report.mjs';
 
 const t = new TestRunner('World fixture native source (offline)');
@@ -97,4 +99,48 @@ t.assert(checkWorldStep(step(names[0], 'Success', failure('x')), { name: names[0
 t.assert(checkWorldStep(step(names[0], 'Fail', failure('Unsupported World fixture engine')), { name: names[0], error: 'Unsupported World' }).length === 0, 'World runner accepts the expected refusal');
 t.assert(checkWorldStep(step(names[0], 'Fail', failure('other')), { name: names[0], error: 'Unsupported World' }).length === 1, 'World runner refuses a failure for another reason');
 t.assert(checkWorldStep(step(names[0], 'Success'), { name: names[0], error: 'Unsupported World' }).length === 1, 'World runner refuses a pass where a refusal is required');
+
+// Drive the whole runner with a fake editor on an unsupported engine, where every step is an expected refusal.
+const scratch = mkdtempSync(join(tmpdir(), 'uemcp-world-runner-'));
+try {
+  let attempt = 0;
+  const drive = async ({ editor = { status: 'exited', exitCode: 255 }, code = 1, launch = true, validate, reportRoot } = {}) => {
+    const root = join(scratch, `run-${++attempt}`);
+    mkdirSync(root);
+    const calls = [];
+    const result = await runWorldFixture({
+      outputRoot: root, reportRoot: reportRoot ?? join(root, 'reports'),
+      validate: validate ?? (async options => { calls.push(options.worldRun ? 'validate-after' : 'validate-before'); return { engine: { root: 'engine', build: { MajorVersion: 5, MinorVersion: 8 } } }; }),
+      prepareRuntime: () => ({ args: [], env: {} }),
+      processes: { run: async () => editor },
+      native: async (args, { runner }) => {
+        calls.push('native');
+        const value = name => args[args.indexOf(name) + 1];
+        mkdirSync(value('--report-dir'), { recursive: true });
+        writeFileSync(join(value('--report-dir'), 'index.json'), JSON.stringify({ tests: [{ fullTestPath: value('--filter'), state: 'Fail', entries: failure('Unsupported World fixture engine') }] }));
+        if (launch) await runner.run('editor', [], {});
+        return code;
+      },
+    });
+    return { result, calls };
+  };
+  const refused = await drive();
+  t.assert(refused.result.passed && refused.result.steps.length === 2, 'World runner passes when both cases are refused by a finished editor');
+  t.assert(refused.calls.join() === 'validate-before,native,native,validate-after', 'World runner checks the staged source before the first editor and after the last');
+  t.assert(!(await drive({ editor: { status: 'timed_out', exitCode: null }, code: 3 })).result.passed, 'World runner fails when the editor hangs after writing the expected refusal');
+  t.assert(!(await drive({ launch: false, code: 2 })).result.passed, 'World runner fails when no editor started, whatever report exists');
+  t.assert(!(await drive({ code: 4 })).result.passed, 'World runner fails when the native runner rejects the report');
+  t.assert(!(await drive({ editor: { status: 'exited', exitCode: 3 } })).result.passed, 'World runner fails when the editor crashes after writing the expected refusal');
+  const kept = join(scratch, 'kept');
+  mkdirSync(kept);
+  let refusal = '';
+  try { await drive({ reportRoot: kept }); } catch (error) { refusal = error.message; }
+  t.assert(refusal.includes('must be fresh and absent'), 'World runner refuses an existing report directory');
+  let stale = '';
+  try { await drive({ validate: async () => { throw new Error('Source bytes changed since staging'); } }); } catch (error) { stale = error.message; }
+  t.assert(stale.includes('changed since staging') && !existsSync(join(scratch, `run-${attempt}`, 'reports')), 'World runner starts nothing when the stage no longer matches the checkout');
+  let checks = 0;
+  const edited = await drive({ validate: async () => { if (++checks > 1) throw new Error('Staged bytes changed'); return { engine: { root: 'engine', build: { MajorVersion: 5, MinorVersion: 8 } } }; } });
+  t.assert(!edited.result.passed, 'World runner fails when the stage changes during the run');
+} finally { rmSync(scratch, { recursive: true, force: true }); }
 process.exitCode = t.summary() ? 1 : 0;
