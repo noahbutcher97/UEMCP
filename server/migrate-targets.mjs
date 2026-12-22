@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { migrateLegacyTargetsToProfiles } from './project-targets.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(__filename), '..');
@@ -104,6 +105,6 @@ function main() {
   return result.status === 'missing' ? 2 : 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === __filename) {
+if (isCliEntry(import.meta.url)) {
   process.exit(main());
 }

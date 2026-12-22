@@ -13,8 +13,7 @@
 // Env: SETUP_ENV_MODE=1 plus PROJECT_ROOT_FWD / PROJECT_NAME for env-mode attach.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isCliEntry } from './cli-entry.mjs';
 
 export const REPO_PATH_PLACEHOLDER = '<UEMCP_REPO_PATH>';
 
@@ -91,4 +90,4 @@ function main() {
 // Entry-point detection by resolved path, not suffix: the test file's name
 // also ends with this module's filename, so a suffix check fires main() on
 // import. Mirrors sync-plugin-helper.mjs.
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) main();
+if (isCliEntry(import.meta.url)) main();

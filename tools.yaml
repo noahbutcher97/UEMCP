@@ -164,7 +164,8 @@ toolsets:
         params:
           asset_path: { type: string, required: true, description: "Exact /Game package name, without extension." }
           kind: { type: string, enum: [rigvm, chooser], required: true }
-          max_pins: { type: integer, required: false, description: "RigVM only. Pin limit from 1 to 4096." }
+          max_pins: { type: integer, required: false, description: "RigVM only. Pin limit from 1 to 4096. Past it the result is partial: truncated is true and graph_summaries counts every graph." }
+          graph_path: { type: string, required: false, description: "RigVM only. Read one graph, by a path from graph_summaries or graphs." }
       get_asset_info:
         description: Read .uasset header metadata (type, size, class, references). By default strips large blob tags (>1KB). Set verbose:true to return all tags.
         params:

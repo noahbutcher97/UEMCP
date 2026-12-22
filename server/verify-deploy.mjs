@@ -68,6 +68,7 @@ import {
   markerSyncedAtMs,
 } from './sync-plugin-helper.mjs';
 import { hashPluginTree } from './plugin-content-hash.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(__filename), '..');
@@ -1001,7 +1002,7 @@ function main() {
 // Entry-point detection: only run main() when executed directly, not when
 // imported by tests. main() returns a Promise in --watch mode (never
 // resolves; SIGINT terminates), and a number in normal mode.
-if (process.argv[1] && resolve(process.argv[1]) === resolve(__filename)) {
+if (isCliEntry(import.meta.url)) {
   const r = main();
   if (typeof r === 'number') process.exit(r);
   // In watch mode, we hold the event loop open via the FS watcher; nothing

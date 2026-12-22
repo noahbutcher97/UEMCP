@@ -4,12 +4,12 @@ import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { open, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { prepareLiveSmoke, sleep } from './live-smoke-harness.mjs';
 import {
   TCP_MAX_REQUEST_BODY_BYTES,
   TcpResponseDecoder,
 } from './tcp-transport.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const TCP_HOST = '127.0.0.1';
 const IDLE_HOLD_MS = 2250;
@@ -1202,11 +1202,7 @@ export async function runLiveTcpTransportSmoke() {
   return 0;
 }
 
-function isMain() {
-  return basename(process.argv[1] || '') === basename(fileURLToPath(import.meta.url));
-}
-
-if (isMain()) {
+if (isCliEntry(import.meta.url)) {
   try {
     process.exitCode = await runLiveTcpTransportSmoke();
   } catch (error) {

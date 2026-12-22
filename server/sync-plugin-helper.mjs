@@ -61,6 +61,7 @@ import {
   normalizePath,
 } from './verify-deploy.mjs';
 import { hashPluginTree, hashPluginStructure } from './plugin-content-hash.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -426,6 +427,6 @@ function main() {
 
 // Entry-point detection: only run main() when executed directly, not when
 // imported by tests. Mirrors verify-deploy.mjs's pattern.
-if (process.argv[1] && resolve(process.argv[1]) === resolve(__filename)) {
+if (isCliEntry(import.meta.url)) {
   main();
 }

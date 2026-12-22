@@ -9823,7 +9823,7 @@ import * as fsPromises from "node:fs/promises";
 import { existsSync as existsSync4 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename as basename6, dirname as dirname19, extname as extname5, isAbsolute as isAbsolute22, join as join19, resolve as resolve22 } from "node:path";
-import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // server/deployment/contracts.mjs
 import { isAbsolute, posix, win32 } from "node:path";
@@ -34033,6 +34033,18 @@ function createTargetDomain({
   });
 }
 
+// server/cli-entry.mjs
+import { realpathSync as realpathSync2 } from "node:fs";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+function isCliEntry(moduleUrl, scriptPath = process.argv[1]) {
+  if (!scriptPath) return false;
+  try {
+    return realpathSync2.native(scriptPath) === realpathSync2.native(fileURLToPath2(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+
 // server/deploy-uemcp.mjs
 var HELP = `UEMCP deployment machine interface
 
@@ -34182,7 +34194,7 @@ function parseArgs(argv) {
   return parsed;
 }
 function locateRepository() {
-  const moduleDirectory = dirname19(fileURLToPath2(import.meta.url));
+  const moduleDirectory = dirname19(fileURLToPath3(import.meta.url));
   let candidate = moduleDirectory;
   for (let depth = 0; depth < 8; depth += 1) {
     const serverRoot = join19(candidate, "server");
@@ -34200,7 +34212,7 @@ function locateRepository() {
 }
 function createDefaultOrchestrator({ targetsFile = null, workspaceRoot = process.cwd() } = {}) {
   const { repoRoot, serverRoot } = locateRepository();
-  const activeEntryPath = fileURLToPath2(import.meta.url);
+  const activeEntryPath = fileURLToPath3(import.meta.url);
   const processRunner = createProcessRunner();
   const localState = createLocalState();
   const stateRoot = localState.paths().state;
@@ -34361,8 +34373,7 @@ async function runCli(argv, {
     return exitCode;
   }
 }
-var invokedPath = process.argv[1] ? pathToFileURL(resolve22(process.argv[1])).href : null;
-if (invokedPath === import.meta.url) {
+if (isCliEntry(import.meta.url)) {
   process.exitCode = await runCli(process.argv.slice(2));
 }
 export {

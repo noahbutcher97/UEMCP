@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import net from 'node:net';
 import { createProjectIdentity, canonicalizePath, isInsidePath } from './project-identity.mjs';
 import { registerProjectTargetProfile } from './project-targets.mjs';
 import { RC_SECTION, TRANSPORT_FILES, readProjectTransport } from './project-transport.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const validPort = port => Number.isInteger(port) && port > 0 && port <= 65535;
@@ -121,7 +121,7 @@ export async function configureProjectPorts({ uprojectPath, targetsPath, tcpPort
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isCliEntry(import.meta.url)) {
   const args = process.argv.slice(2), options = {};
   const keys = { '--project': 'uprojectPath', '--targets': 'targetsPath', '--tcp-port': 'tcpPort', '--http-port': 'httpPort' };
   for (let i = 0; i < args.length; i += 2) {

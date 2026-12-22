@@ -1,10 +1,10 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { executeRegistered, loadWorkloads, workloadRequest } from './evaluation-workloads.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 export { runSpacingEvaluation, validateSpacingInputs } from './spacing-evaluation.mjs';
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isCliEntry(import.meta.url)) {
   const [project, config, map, seed, output] = process.argv.slice(2);
   if (!project || !output) { console.error('Usage: node run-spacing-evaluation.mjs PROJECT.uproject CONFIG MAP SEED NEW_OUTPUT_DIRECTORY'); process.exitCode = 2; }
   else {

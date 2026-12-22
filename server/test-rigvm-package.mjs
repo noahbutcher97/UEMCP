@@ -82,7 +82,23 @@ const unresolved = Buffer.from(bytes);
 unresolved[ctx.exports[linkIndex - 1].serialOffset + 4] = 'X'.charCodeAt(0);
 const dangling = inspectRawRigVM(parsePropertyReadBuffer(unresolved), args);
 t.assert(!dangling.complete && dangling.issues.some(issue => issue.includes('unresolved link')), 'an unresolved endpoint is explicit');
-let error;
-try { inspectRawRigVM(ctx, { ...args, max_pins: 2 }); } catch (err) { error = err; }
-t.assert(error?.code === 'RIGVM_INSPECTION_LIMIT', 'a small pin budget refuses oversize graphs');
+const full = inspectRawRigVM(ctx, args);
+t.assert(full.truncated === undefined && full.graph_summaries === undefined, 'a rig within budget has no truncation fields');
+const small = inspectRawRigVM(ctx, { ...args, max_pins: 2 });
+const total = rows => rows.reduce((sum, row) => sum + row.nodes.length, 0);
+t.assert(small.truncated === true && small.complete === false && total(small.graphs) < total(full.graphs),
+  'an oversize rig returns a partial result marked truncated');
+t.assert(small.graph_summaries.length === full.graphs.length && small.graph_summaries.every(row =>
+  full.graphs.find(g => g.path === row.path).nodes.length === row.node_count
+  && full.graphs.find(g => g.path === row.path).links.length === row.link_count),
+'the partial result still counts every graph');
+t.assert(!small.issues.some(issue => issue.includes('unresolved link')), 'a link to an omitted node is not called broken');
+for (const graph of full.graphs) {
+  const alone = inspectRawRigVM(ctx, { ...args, graph_path: graph.path });
+  t.assert(alone.graphs.length === 1 && JSON.stringify(alone.graphs[0]) === JSON.stringify(graph),
+    `graph_path reads ${graph.path} alone and in full`);
+}
+let missing;
+try { inspectRawRigVM(ctx, { ...args, graph_path: 'Nope::' }); } catch (err) { missing = err; }
+t.assert(missing?.code === 'RIGVM_GRAPH_NOT_FOUND' && missing.message.includes(full.graphs[0].path), 'an unknown graph_path names the real ones');
 process.exitCode = t.summary() === 0 ? 0 : 1;

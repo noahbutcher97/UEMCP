@@ -4,10 +4,11 @@ import { once } from 'node:events';
 import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
   readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { canonicalJson, executeRegistered, loadWorkloads, workloadRequest } from './evaluation-workloads.mjs';
+import { isCliEntry } from './cli-entry.mjs';
 
 const workerFile = fileURLToPath(import.meta.url);
 const idPattern = /^[a-f0-9]{64}$/;
@@ -210,7 +211,7 @@ async function drain(project) {
   if (pending(store).length) await wake(project, process.env);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isCliEntry(import.meta.url)) {
   if (process.argv[2] !== '--drain' || !process.argv[3]) process.exitCode = 2;
   else await drain(realpathSync(process.argv[3]));
 }
