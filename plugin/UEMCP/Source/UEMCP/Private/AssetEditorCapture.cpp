@@ -17,6 +17,7 @@
 #include "UObject/Object.h"
 #include "UObject/SoftObjectPath.h"
 #include "Widgets/SWidget.h"
+#include "Widgets/SWindow.h"
 
 namespace UEMCP
 {
@@ -93,6 +94,49 @@ namespace UEMCP
 		return nullptr;
 	}
 
+	FString DescribeHiddenTab(const TSharedRef<SDockTab>& Tab)
+	{
+		// An editor's panel sits inside the editor's own tab, which can itself be
+		// behind another asset's editor, so every enclosing tab has to be in front.
+		TSharedPtr<SDockTab> Current = Tab;
+		for (int32 Depth = 0; Current.IsValid() && Depth < 8; ++Depth)
+		{
+			if (!Current->IsForeground())
+			{
+				return FString::Printf(TEXT("Tab '%s' is behind another tab"), *Current->GetTabLabel().ToString());
+			}
+			const TSharedPtr<SWindow> Window = Current->GetParentWindow();
+			if (Window.IsValid() && Window->IsWindowMinimized())
+			{
+				return FString::Printf(TEXT("The window holding tab '%s' is minimized"), *Current->GetTabLabel().ToString());
+			}
+			const TSharedPtr<FTabManager> Manager = Current->GetTabManagerPtr();
+			const TSharedPtr<SDockTab> Owner = Manager.IsValid()
+				? FGlobalTabmanager::Get()->GetMajorTabForTabManager(Manager.ToSharedRef())
+				: nullptr;
+			if (Owner == Current)
+			{
+				break;
+			}
+			Current = Owner;
+		}
+		return FString();
+	}
+
+	bool RequireVisibleTab(const TSharedRef<SDockTab>& Tab, FString& OutErrorCode, FString& OutErrorMessage)
+	{
+		const FString Reason = DescribeHiddenTab(Tab);
+		if (Reason.IsEmpty())
+		{
+			return true;
+		}
+		OutErrorCode = TEXT("TAB_NOT_VISIBLE");
+		OutErrorMessage = FString::Printf(
+			TEXT("%s, so Unreal has not laid it out and a capture or row count would be wrong. Bring it to the front in the editor, then retry"),
+			*Reason);
+		return false;
+	}
+
 	void CollectAssetEditorTabs(const TSharedPtr<FTabManager>& TabManager, TArray<FAssetEditorTabInfo>& OutTabs)
 	{
 		OutTabs.Reset();
@@ -118,6 +162,7 @@ namespace UEMCP
 			Info.TabId = Spawner->GetTabType().ToString();
 			Info.DisplayName = Tab->GetTabLabel().ToString();
 			Info.bIsActive = ActiveTab.IsValid() && ActiveTab == Tab;
+			Info.bIsVisible = DescribeHiddenTab(Tab.ToSharedRef()).IsEmpty();
 			// Every rendered viewport composites through an SViewport, whatever
 			// SEditorViewport subclass wraps it, so one core type name answers
 			// this for all of them.
@@ -145,9 +190,12 @@ namespace UEMCP
 				return Target.TabManager->FindExistingLiveTab(FTabId(FName(*Info.TabId)));
 			}
 		}
-		return Tabs.Num() > 0
-			? Target.TabManager->FindExistingLiveTab(FTabId(FName(*Tabs[0].TabId)))
-			: nullptr;
+		if (Tabs.IsEmpty())
+		{
+			return nullptr;
+		}
+		const FAssetEditorTabInfo* Shown = Tabs.FindByPredicate([](const FAssetEditorTabInfo& Info) { return Info.bIsVisible; });
+		return Target.TabManager->FindExistingLiveTab(FTabId(FName(*(Shown ? *Shown : Tabs[0]).TabId)));
 	}
 
 	bool CanCaptureSlate()
@@ -332,6 +380,11 @@ namespace UEMCP
 		{
 			OutErrorCode = TEXT("NOT_A_DETAILS_PANEL");
 			OutErrorMessage = FString::Printf(TEXT("Tab '%s' contains no SDetailsView"), *TabId);
+			return false;
+		}
+		if (!RequireVisibleTab(Tab.ToSharedRef(), OutErrorCode, OutErrorMessage))
+		{
+			OutView = nullptr;
 			return false;
 		}
 		return true;

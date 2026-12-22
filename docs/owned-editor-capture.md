@@ -10,7 +10,7 @@ From `server/`, run:
 node run-rotation.mjs --test-profile owned-editor-capture-offline --json
 ```
 
-This additive profile requires 50 exact named cases. It verifies the immutable owned UE5.6 corpus, executes the real JS schema/dispatch through an injected transport, checks specific C++ source contracts, and exercises shared scenario acceptance checks with explicitly synthetic responses. It does not execute C++, decode a rendered PNG, prove Slate state, or qualify a consumer project. Existing `test-tcp-tools.mjs`, `test-visual-capture-source.mjs`, native automation, and `live-smoke-asset-editor-capture.mjs` remain required witnesses in their existing lanes.
+This additive profile requires 55 exact named cases. It verifies the immutable owned UE5.6 corpus, executes the real JS schema/dispatch through an injected transport, checks specific C++ source contracts, and exercises shared scenario acceptance checks with explicitly synthetic responses. It does not execute C++, decode a rendered PNG, prove Slate state, or qualify a consumer project. Existing `test-tcp-tools.mjs`, `test-visual-capture-source.mjs`, native automation, and `live-smoke-asset-editor-capture.mjs` remain required witnesses in their existing lanes.
 
 Run the profile once with active-project settings cleared and once with deliberately invalid ambient project settings. Preserve both JSON execution records (source HEAD, dirty patch and file hashes, profile digest, exact case evidence, corpus identity). A skip, missing case, duplicate case, substituted input, or execution error is not a pass. Run `npm test` and `npm run lint`; distinguish pre-existing failures and gated skips from this profile's results.
 

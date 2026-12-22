@@ -581,7 +581,7 @@ export const MENHANCE_SCHEMAS = {
   // PIE frame) changes under the caller between identical requests, which is
   // the same reason get_viewport_screenshot is not a read-op.
   list_asset_editor_tabs: {
-    description: 'List the live tabs of an already-open asset editor, with the tab ids capture_asset_editor addresses. Never opens an editor.',
+    description: 'List the live tabs of an already-open asset editor, with the tab ids capture_asset_editor addresses and whether each is visible. Never opens an editor.',
     schema: {
       asset_path: z.string().describe('/Game/... path to an asset whose editor is already open'),
     },
@@ -589,7 +589,7 @@ export const MENHANCE_SCHEMAS = {
   },
 
   capture_asset_editor: {
-    description: 'Capture an open asset editor, or one of its tabs, as a PNG on disk. Call list_asset_editor_tabs first for tab ids.',
+    description: 'Capture an open asset editor, or one of its tabs, as a PNG on disk. Call list_asset_editor_tabs first for tab ids. A tab behind another returns TAB_NOT_VISIBLE.',
     schema: {
       asset_path: z.string().describe('/Game/... path to an asset whose editor is already open'),
       tab_id: z.string().optional()

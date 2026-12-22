@@ -29,12 +29,16 @@ class IDetailsView;
  *
  * Response shapes:
  *   list_asset_editor_tabs
- *     { asset_path, editor_class, tabs: [{ tab_id, display_name, is_active, has_viewport }] }
+ *     { asset_path, editor_class, tabs: [{ tab_id, display_name, is_active, is_visible, has_viewport }] }
  *   capture_asset_editor / capture_pie_viewport
  *     { [asset_path, tab_id,] width, height, byte_length, mime, png_path,
  *       png_base64?, inline_omitted? }
  *   details_panel_expand_all   { expanded, rows_before, rows_after }
  *   details_panel_scroll       { row_offset, requested_row_offset, max_row_offset, scrolled }
+ *
+ * A tab behind another tab, or in a minimized window, is not laid out: it has no
+ * pixels and its Details panel reports only the rows of its last layout. The
+ * capture and details_panel_* operations refuse it with TAB_NOT_VISIBLE.
  *
  * The two details_panel_* operations return CAPTURE_UNSUPPORTED on UE 5.3
  * after normal parameter/target validation, without changing panel state.
@@ -57,6 +61,7 @@ namespace UEMCP
 		FString TabId;
 		FString DisplayName;
 		bool bIsActive = false;
+		bool bIsVisible = false;
 		bool bHasViewport = false;
 	};
 
@@ -81,6 +86,12 @@ namespace UEMCP
 	 */
 	FAssetEditorTarget ResolveAssetEditorTarget(const FString& AssetPath);
 
+	/** Why a tab is not on screen, or empty when it is. Checks the enclosing editor's tab and window too. */
+	FString DescribeHiddenTab(const TSharedRef<SDockTab>& Tab);
+
+	/** False with TAB_NOT_VISIBLE when the tab is not on screen, so its pixels and row counts would be stale. */
+	bool RequireVisibleTab(const TSharedRef<SDockTab>& Tab, FString& OutErrorCode, FString& OutErrorMessage);
+
 	/**
 	 * Live tabs of the toolkit, from its registered spawners.
 	 *
@@ -96,7 +107,8 @@ namespace UEMCP
 	/**
 	 * The tab to capture. A non-empty TabId is looked up directly; an empty one
 	 * prefers the globally active tab when it belongs to this editor and
-	 * otherwise takes the editor's first live tab. Returns null when nothing
+	 * otherwise takes the editor's first visible tab, or its first live tab when
+	 * none is visible, which RequireVisibleTab then refuses. Returns null when nothing
 	 * matches, which the caller reports as TAB_NOT_FOUND.
 	 */
 	TSharedPtr<SDockTab> ResolveCaptureTab(const FAssetEditorTarget& Target, const FString& TabId);

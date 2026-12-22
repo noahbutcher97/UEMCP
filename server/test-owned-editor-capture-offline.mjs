@@ -62,7 +62,7 @@ for (const [label, name, args] of [
     assert.equal(sends, 0);
   });
 }
-for (const code of ['ASSET_NOT_FOUND', 'EDITOR_NOT_OPEN', 'TAB_NOT_FOUND', 'NOT_A_DETAILS_PANEL', 'CAPTURE_PATH_OUTSIDE_PROJECT', 'CAPTURE_UNSUPPORTED', 'FILE_WRITE_FAILED']) {
+for (const code of ['ASSET_NOT_FOUND', 'EDITOR_NOT_OPEN', 'TAB_NOT_FOUND', 'NOT_A_DETAILS_PANEL', 'TAB_NOT_VISIBLE', 'CAPTURE_PATH_OUTSIDE_PROJECT', 'CAPTURE_UNSUPPORTED', 'FILE_WRITE_FAILED']) {
   await check(`dispatch preserves ${code}`, async () => {
     const error = Object.assign(new Error(code), { code });
     await assert.rejects(() => executeMenhanceTool('capture_asset_editor', { asset_path }, { send: async () => { throw error; } }), e => e === error);
@@ -80,7 +80,7 @@ const body = (source, start, end) => {
 };
 await check('source validates output then target then tab before pixel capture', () => {
   const capture = body(handler, 'void HandleCaptureAssetEditor', 'bool ReadDetailsParams');
-  const tokens = ['ResolveCaptureOutputPath(', 'ResolveAssetEditorTarget(', 'ResolveCaptureTab(', 'CaptureWidgetToPng(', 'FinishCapture('];
+  const tokens = ['ResolveCaptureOutputPath(', 'ResolveAssetEditorTarget(', 'ResolveCaptureTab(', 'RequireVisibleTab(', 'CaptureWidgetToPng(', 'FinishCapture('];
   const positions = tokens.map(token => capture.indexOf(token));
   assert.ok(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1])));
   assert.ok(capture.includes('Tab->GetLayoutIdentifier().TabType.ToString()'));
@@ -92,6 +92,12 @@ await check('source resolves existing owned tabs without opening or focusing', (
   const resolver = body(helper, 'TSharedPtr<SDockTab> ResolveCaptureTab', 'bool CanCaptureSlate');
   assert.match(resolver, /if \(!TabId.IsEmpty\(\)\)\s*\{\s*return Target.TabManager->FindExistingLiveTab/);
   assert.ok(resolver.includes('Info.bIsActive'));
+});
+await check('source refuses hidden tabs before counting Details rows', () => {
+  const details = body(helper, 'bool ResolveDetailsView', 'return true;');
+  assert.ok(details.indexOf('FindDetailsViewInTab(Tab)') < details.indexOf('RequireVisibleTab('));
+  const hidden = body(helper, 'FString DescribeHiddenTab', 'bool RequireVisibleTab');
+  for (const token of ['IsForeground()', 'IsWindowMinimized()', 'GetMajorTabForTabManager(']) assert.ok(hidden.includes(token), token);
 });
 await check('source confines output with normalized project boundary', () => {
   const resolver = body(helper, 'bool ConfineOutputPathToProject', 'bool CaptureWidgetToPng');

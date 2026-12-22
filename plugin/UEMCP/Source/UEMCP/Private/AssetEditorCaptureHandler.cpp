@@ -50,6 +50,7 @@ namespace UEMCP
 				Entry->SetStringField(TEXT("tab_id"), Tab.TabId);
 				Entry->SetStringField(TEXT("display_name"), Tab.DisplayName);
 				Entry->SetBoolField(TEXT("is_active"), Tab.bIsActive);
+				Entry->SetBoolField(TEXT("is_visible"), Tab.bIsVisible);
 				Entry->SetBoolField(TEXT("has_viewport"), Tab.bHasViewport);
 				TabValues.Add(MakeShared<FJsonValueObject>(Entry));
 			}
@@ -115,6 +116,11 @@ namespace UEMCP
 			FIntPoint Size(0, 0);
 			FString ErrorCode;
 			FString ErrorMessage;
+			if (!RequireVisibleTab(Tab.ToSharedRef(), ErrorCode, ErrorMessage))
+			{
+				BuildErrorResponse(OutResponse, ErrorMessage, ErrorCode);
+				return;
+			}
 			if (!CaptureWidgetToPng(Tab->GetContent(), Png, Size, ErrorCode, ErrorMessage))
 			{
 				BuildErrorResponse(OutResponse, ErrorMessage, ErrorCode);
