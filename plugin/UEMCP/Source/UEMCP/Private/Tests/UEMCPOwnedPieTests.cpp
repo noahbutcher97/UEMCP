@@ -1,8 +1,10 @@
 // Copyright Noah Butcher. All Rights Reserved.
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Async/Async.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "MCPCommandRegistry.h"
+#include "MCPThreadMarshal.h"
 #include "OwnedPieHandlers.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -114,6 +116,105 @@ bool FOwnedPieQueue::RunTest(const FString&)
 		Error(Call(TEXT("start_pie_owned"), Owner, Epoch), TEXT("PIE_SESSION_RELEASED"));
 		Error(Call(TEXT("start_pie_owned"), Extra, Epoch), TEXT("PIE_OWNERSHIP_LIMIT"));
 	});
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOwnedPieLateStart, "UEMCP.PIEOwnership.TimedOutStart",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+// A caller that gave up on a busy editor cannot take its start back: the queued work still runs once the
+// game thread is free. A stop with the same session ID has to retire it, whichever of the two runs first.
+bool FOwnedPieLateStart::RunTest(const FString&)
+{
+	if (!TestTrue(TEXT("The owned host has an idle editor"), GEditor && !GEditor->IsPlaySessionInProgress() &&
+		!GEditor->PlayWorld && !GEditor->IsPlayingOnLocalPCSession() && !GEditor->IsPlaySessionRequestQueued())) return false;
+
+	struct FLateCall
+	{
+		const TCHAR* Verb = nullptr;
+		TSharedPtr<FJsonObject> Params;
+		TSharedPtr<FJsonObject> Reply;
+		bool bRan = false;
+	};
+	struct FRun
+	{
+		FLateCall StartAfterStop, StartBeforeStop, LateStop;
+		double Deadline = 0;
+		int32 IdleTicks = 0;
+		bool bPlayBegan = false;
+	};
+	auto Params = [](const FString& Id)
+	{
+		auto Object = MakeShared<FJsonObject>();
+		Object->SetStringField(TEXT("session_id"), Id);
+		return Object;
+	};
+	auto StartParams = [&Params](const FString& Id)
+	{
+		auto Object = Params(Id);
+		Object->SetStringField(TEXT("mode"), TEXT("new_window"));
+		return Object;
+	};
+	// Dispatch's own marshal, with a wait short enough to expire while this test holds the game thread.
+	auto TimesOut = [](const TSharedRef<FRun, ESPMode::ThreadSafe>& Run, FLateCall FRun::* Member)
+	{
+		return !Async(EAsyncExecution::Thread, [Run, Member]
+		{
+			return UEMCP::RunOnGameThread([Run, Member]
+			{
+				FLateCall& Call = (*Run).*Member;
+				UEMCP::FMCPCommandRegistry::Get().Dispatch(Call.Verb, Call.Params, Call.Reply);
+				Call.bRan = true;
+			}, 0.05);
+		}).Get();
+	};
+
+	const TSharedRef<FRun, ESPMode::ThreadSafe> Run = MakeShared<FRun, ESPMode::ThreadSafe>();
+	const FString A = FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower);
+	const FString B = FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower);
+	Run->StartAfterStop.Verb = Run->StartBeforeStop.Verb = TEXT("start_pie_owned");
+	Run->LateStop.Verb = TEXT("stop_pie_owned");
+	Run->StartAfterStop.Params = StartParams(A);
+	Run->StartBeforeStop.Params = StartParams(B);
+	Run->LateStop.Params = Params(B);
+
+	// A: the start times out, and the stop runs before the late start does.
+	TestTrue(TEXT("Start A timed out for its caller"), TimesOut(Run, &FRun::StartAfterStop));
+	TSharedPtr<FJsonObject> Stopped;
+	UEMCP::FMCPCommandRegistry::Get().Dispatch(TEXT("stop_pie_owned"), Params(A), Stopped);
+	const TSharedPtr<FJsonObject>* StopResult = nullptr;
+	TestTrue(TEXT("Stop A retires a start that has not run"), Stopped && Stopped->TryGetObjectField(TEXT("result"), StopResult) &&
+		(*StopResult)->GetStringField(TEXT("state")) == TEXT("released") && !(*StopResult)->GetBoolField(TEXT("requested_stop")));
+	// B: start and stop both time out, and run late in the order they were sent.
+	TestTrue(TEXT("Start B timed out for its caller"), TimesOut(Run, &FRun::StartBeforeStop));
+	TestTrue(TEXT("Stop B timed out for its caller"), TimesOut(Run, &FRun::LateStop));
+	TestFalse(TEXT("No late call ran while the game thread was held"), Run->StartAfterStop.bRan || Run->StartBeforeStop.bRan || Run->LateStop.bRan);
+	TestFalse(TEXT("Nothing is queued before the late calls run"), GEditor->IsPlaySessionRequestQueued());
+
+	Run->Deadline = FPlatformTime::Seconds() + 30.0;
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>([this, Run]
+	{
+		Run->bPlayBegan |= GEditor->PlayWorld != nullptr || GEditor->IsPlayingSessionInEditor();
+		const bool bAllRan = Run->StartAfterStop.bRan && Run->StartBeforeStop.bRan && Run->LateStop.bRan;
+		// The editor starts a queued request on a later tick, so keep watching after the last call.
+		if (bAllRan) ++Run->IdleTicks;
+		if (Run->IdleTicks < 5 && FPlatformTime::Seconds() < Run->Deadline) return false;
+
+		if (!TestTrue(TEXT("Every late call ran after its caller gave up"), bAllRan)) return true;
+		FString Code;
+		TestTrue(TEXT("Late start A is refused"), Run->StartAfterStop.Reply && Run->StartAfterStop.Reply->TryGetStringField(TEXT("code"), Code) &&
+			Code == TEXT("PIE_SESSION_RELEASED"));
+		auto State = [](const FLateCall& Call)
+		{
+			const TSharedPtr<FJsonObject>* Result = nullptr;
+			return Call.Reply && Call.Reply->TryGetObjectField(TEXT("result"), Result) ? (*Result)->GetStringField(TEXT("state")) : FString();
+		};
+		TestEqual(TEXT("Late start B reached the editor queue"), State(Run->StartBeforeStop), FString(TEXT("queued")));
+		TestEqual(TEXT("Late stop B cancelled it"), State(Run->LateStop), FString(TEXT("released")));
+		TestFalse(TEXT("Play never began"), Run->bPlayBegan);
+		TestFalse(TEXT("No play request is left"), GEditor->IsPlaySessionRequestQueued());
+		return true;
+	}));
 	return true;
 }
 #endif

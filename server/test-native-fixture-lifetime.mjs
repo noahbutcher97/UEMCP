@@ -21,7 +21,7 @@ const families = [
   ['UEMCPMaterialParameterTests.cpp', core, ['UEMCP.MaterialParameters.AssociatedValues']],
   ['UEMCPMontageTimelineTests.cpp', core, ['UEMCP.Animation.MontageTimeline']],
   ['UEMCPOwnedComponentEditTests.cpp', core, ['FixtureExternalOwner', 'FixtureInterruptedEdit', 'FixturePartialSetup'].map(name => `UEMCP.OwnedComponentEdit.${name}`)],
-  ['UEMCPOwnedPieTests.cpp', core, ['UEMCP.PIEOwnership.QueuedReplacement']],
+  ['UEMCPOwnedPieTests.cpp', core, ['UEMCP.PIEOwnership.QueuedReplacement', 'UEMCP.PIEOwnership.TimedOutStart']],
   ['UEMCPRigVMInspectionTests.cpp', rig, ['UEMCP.RigVM.RuntimeAssetInspection']],
 ];
 // Transport and pixels exercise values. UEMCPTestObject supplies a reflected type.

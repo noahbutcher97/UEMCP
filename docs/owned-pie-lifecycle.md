@@ -92,9 +92,11 @@ repeats start with the same UUID to verify that the editor keeps the first
 session. It checks a known actor and the `ACTOR_NOT_FOUND` response for an
 independently absent name, requests a guarded stop, and verifies release and
 zero runtime contexts. It repeats the complete cycle twice.
-Actor name, full class path, location, rotation, scale and `CustomTimeDilation`
+Actor name, full class path, location, rotation, scale and `InputPriority`
 must match the supplied oracle exactly. World package path, preserved UWorld
 object name, default instance and standalone net mode are also checked.
+`InputPriority` is saved per actor and survives a construction rerun. Time dilation
+resets to 1 there, so it cannot identify an authored actor.
 
 The native source contract is `EdgeCaseHandlers.cpp` (PIE handlers and actor
 serialization) and `MCPResponseBuilder.cpp` (success/result and typed top-level
@@ -201,7 +203,7 @@ assets, or clean native resources. Queue prerequisites:
    PIE must initially be stopped, with zero active contexts and default instance
    `-1`. Pending prior starts/stops must already be drained.
 3. An independently authored static actor in that map. Record its exact name,
-   full class path, location, rotation, scale, and `CustomTimeDilation` in an
+   full class path, location, rotation, scale, and nonzero `InputPriority` in an
    oracle before invoking the runner. Disable movement, physics, gameplay or
    construction behavior that changes these values. Use exactly representable
    transforms where possible. Do not derive expected values from the runtime
@@ -228,7 +230,7 @@ const result = await runOwnedPieLifecycle({
   adapter,
   oracle: {
     mapPath, name, class: actorClassPath, location, rotation, scale,
-    CustomTimeDilation, missingActorName,
+    InputPriority, missingActorName,
   },
   timeoutMs: 30000, cleanupTimeoutMs: 10000, pollMs: 25,
 });
