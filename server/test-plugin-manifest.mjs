@@ -24,8 +24,8 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UPLUGIN = join(REPO_ROOT, 'plugin', 'UEMCP', 'UEMCP.uplugin');
 const MANIFEST = join(REPO_ROOT, 'manifest.json');
 const BUILD_CS = join(REPO_ROOT, 'plugin', 'UEMCP', 'Source', 'UEMCP', 'UEMCP.Build.cs');
-const EXPECTED_VERSION_NAME = '1.0.30';
-const EXPECTED_PLUGIN_VERSION = 31;
+const EXPECTED_VERSION_NAME = '1.0.31';
+const EXPECTED_PLUGIN_VERSION = 32;
 
 const runner = new TestRunner('plugin manifest + build-file static validation');
 

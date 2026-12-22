@@ -14,6 +14,9 @@ const revision = 'a'.repeat(40), id = '12345678-1234-4234-8234-123456789abc';
 const inputs = {
   create_material_function: { asset_path: '/Game/Test/MF_Test' },
   create_material_expression: { asset_path: '/Game/Test/MF_Test', expected_revision: revision, kind: 'Multiply', const_b: 2 },
+  set_material_expression: { asset_path: '/Game/Test/MF_Test', expected_revision: revision, expression_id: id, settings: { name: 'Tint', input_type: 'Vector3', preview_value: [1, 0, 0, 1] }, position: [-300, 40], allow_interface_change: true },
+  delete_material_expression: { asset_path: '/Game/Test/MF_Test', expected_revision: revision, expression_id: id },
+  disconnect_material_input: { asset_path: '/Game/Test/M_Test', expected_revision: revision, property: 'Normal' },
   connect_material_expressions: { asset_path: '/Game/Test/MF_Test', expected_revision: revision, from_expression_id: id, output_index: 0, to_expression_id: id, input_name: 'a' },
   connect_material_property: { asset_path: '/Game/Test/M_Test', expected_revision: revision, from_expression_id: id, output_index: 0, property: 'EmissiveColor' },
   update_material_graph: { asset_path: '/Game/Test/M_Test', expected_revision: revision },
@@ -36,12 +39,29 @@ for (const [name, changes] of [
   ['create_material_expression', { value: Infinity }],
   ['create_material_expression', { kind: 'CustomHLSL' }],
   ['create_material_expression', { expected_revision: undefined }],
+  ['create_material_expression', { settings: { colour: 'red' } }],
+  ['create_material_expression', { settings: { value: [1, 2] } }],
+  ['create_material_expression', { position: [0] }],
+  ['set_material_expression', { expression_id: 'Tint' }],
+  ['set_material_expression', { settings: { preview_value: [0, 0, 0, Infinity] } }],
+  ['delete_material_expression', { expected_revision: undefined }],
+  ['disconnect_material_input', { property: 'Unknown' }],
   ['connect_material_expressions', { output_index: .5 }],
   ['connect_material_expressions', { input_name: '' }],
   ['connect_material_property', { property: 'Unknown' }],
 ]) {
   t.assert(!z.object(M5_MATERIALS_SCHEMAS[name].schema).safeParse({ ...inputs[name], ...changes }).success,
     `material graph validation rejects ${name} ${JSON.stringify(changes)}`);
+}
+{
+  // The native table decides what a kind takes, so the published lists must not drift from it.
+  const native = readFileSync(new URL('../plugin/UEMCP/Source/UEMCP/Private/MaterialExpressionSettings.cpp', import.meta.url), 'utf8');
+  const table = native.slice(native.indexOf('ExpressionKinds()'), native.indexOf('return Kinds;'));
+  const kinds = [...table.matchAll(/\{ TEXT\("([A-Z]\w*)"\), \{/g)].map(match => match[1]).sort();
+  const names = [...new Set([...table.matchAll(/TEXT\("([a-z]\w*)"\), TEXT\(/g)].map(match => match[1]))].filter(name => name !== 'bUsePreviewValueAsDefault').sort();
+  const { kind, settings } = M5_MATERIALS_SCHEMAS.create_material_expression.schema;
+  t.assert(JSON.stringify(kinds) === JSON.stringify([...kind.options].sort()), 'published expression kinds match the native table', kinds.join());
+  t.assert(JSON.stringify(names) === JSON.stringify(Object.keys(settings.unwrap().shape).sort()), 'published settings match the native table', names.join());
 }
 try {
   const sent = [];

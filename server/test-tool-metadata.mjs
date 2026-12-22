@@ -140,6 +140,9 @@ const REQUIRED_ANNOTATED_TOOLS = new Set([
   'edit_rigvm_graph',
   'compile_rigvm_asset',
   'get_gameplay_asset',
+  'set_material_expression',
+  'delete_material_expression',
+  'disconnect_material_input',
   'create_gameplay_ability',
   'create_gameplay_effect',
   'modify_gameplay_ability',
@@ -716,10 +719,11 @@ try {
   // was not part of the prior 144). 152 = 149 + 3: D202 added describe_tool,
   // call_tool and call_mutating_tool to management. 189 = 187 + 2: offline
   // list_asset_imports and find_asset_referencers. 192 adds three RigVM graph
-  // tools and 197 adds five gameplay ability tools.
+  // tools and 197 adds five gameplay ability tools; 200 adds
+  // three material graph edits.
   t.assert(
-    listedRows.length === 197 && listedByName.has('get_pie_ownership') && listedByName.has('find_asset_referencers'),
-    'independent all-enabled tools/list inventory contains 197 registered tools including guarded PIE discovery and offline referencers',
+    listedRows.length === 200 && listedByName.has('get_pie_ownership') && listedByName.has('find_asset_referencers'),
+    'independent all-enabled tools/list inventory contains 200 registered tools including guarded PIE discovery and offline referencers',
     `listed=${listedRows.length}`,
   );
 

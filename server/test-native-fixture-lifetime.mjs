@@ -12,6 +12,7 @@ const rendered = 'native-fixture-lifetime-rendered';
 const rig = 'native-fixture-lifetime-rigvm';
 const rigEditing = 'native-rigvm-graph-editing';
 const abilities = 'native-gameplay-abilities';
+const materialGraph = 'native-material-graph-editing';
 const families = [
   ['EdgeOnlyBPSerializerTests.cpp', core, ['UEMCP.SerializationOracle.PinDefaultSupplement']],
   ['UEMCPAssetEditorCaptureTests.cpp', core, ['UEMCP.AssetEditorCapture.CaptureUnsupportedHelper', 'UEMCP.AssetEditorCapture.FixtureExternalOwner', 'UEMCP.AssetEditorCapture.FixturePartialSetup']],
@@ -22,6 +23,7 @@ const families = [
   ['UEMCPGraphActionPlacementTests.cpp', core, ['UEMCP.GraphActions.AssetPlacement']],
   ['UEMCPMaterialParameterTests.cpp', core, ['UEMCP.MaterialParameters.AssociatedValues']],
   ['UEMCPGameplayAbilityTests.cpp', abilities, ['UEMCP.GameplayAbilities.Authoring']],
+  ['UEMCPMaterialGraphTests.cpp', materialGraph, ['UEMCP.MaterialGraph.Editing']],
   ['UEMCPMontageTimelineTests.cpp', core, ['UEMCP.Animation.MontageTimeline']],
   ['UEMCPOwnedComponentEditTests.cpp', core, ['FixtureExternalOwner', 'FixtureInterruptedEdit', 'FixturePartialSetup'].map(name => `UEMCP.OwnedComponentEdit.${name}`)],
   ['UEMCPOwnedPieTests.cpp', core, ['UEMCP.PIEOwnership.QueuedReplacement', 'UEMCP.PIEOwnership.TimedOutStart']],
@@ -48,7 +50,7 @@ function checkSources(root, classified) {
   return files;
 }
 checkSources(base, [...families.map(([file]) => file), ...otherUnits, ...worldFixture, ...sharedHeaders]);
-for (const profile of [core, rendered, rig, rigEditing, abilities]) {
+for (const profile of [core, rendered, rig, rigEditing, abilities, materialGraph]) {
   const required = families.filter(([, route]) => route === profile).flatMap(([, , cases]) => cases);
   const manifest = loadTestProfile(profile);
   const actual = manifest.suites[0].cases;

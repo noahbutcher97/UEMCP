@@ -1605,7 +1605,46 @@ toolsets:
         saves_asset: false
         compiles_asset: false
         offline_fallback: false
-        description: "create material expression - UEMCP 1.0.24+ typed graph authoring; see describe_tool for required revision and supported operations."
+        description: "Add a node to a closed material or material function: constants, maths, texture samples, parameters, typed function inputs and outputs, and function calls. See describe_tool for kinds, settings and required revision."
+      set_material_expression:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["change material node settings", "rename material function input"]
+        description: "Change the settings or position of one node in a closed material or material function. Undoable; no compile or save. See describe_tool for the settings and required revision."
+      delete_material_expression:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["remove material node"]
+        description: "Delete one node and its connections from a closed material or material function. Undoable; no compile or save."
+      disconnect_material_input:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["remove material connection"]
+        description: "Remove the connection into one node input or material property. Undoable; no compile or save."
       connect_material_expressions:
         status: shipped
         availability_layer: tcp-55558

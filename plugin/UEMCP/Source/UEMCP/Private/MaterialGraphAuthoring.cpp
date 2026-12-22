@@ -1,6 +1,7 @@
 // Copyright Noah Butcher. All Rights Reserved.
 #include "MaterialGraphAuthoring.h"
 #include "HandlerCommon.h"
+#include "MaterialExpressionSettings.h"
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -98,16 +99,11 @@ FJson Edge(const FExpressionInput* Input)
 	return R;
 }
 
-bool Supported(UMaterialExpression* E)
-{
-	return E->GetClass() == UMaterialExpressionConstant::StaticClass() || E->GetClass() == UMaterialExpressionMultiply::StaticClass()
-		|| E->GetClass() == UMaterialExpressionFunctionInput::StaticClass() || E->GetClass() == UMaterialExpressionFunctionOutput::StaticClass()
-		|| E->GetClass() == UMaterialExpressionMaterialFunctionCall::StaticClass();
-}
-
 const TMap<FString, EMaterialProperty>& Properties()
 {
-	static const TMap<FString, EMaterialProperty> Map = {{TEXT("EmissiveColor"), MP_EmissiveColor}, {TEXT("BaseColor"), MP_BaseColor}, {TEXT("Roughness"), MP_Roughness}};
+	static const TMap<FString, EMaterialProperty> Map = {{TEXT("EmissiveColor"), MP_EmissiveColor}, {TEXT("BaseColor"), MP_BaseColor}, {TEXT("Roughness"), MP_Roughness},
+		{TEXT("Metallic"), MP_Metallic}, {TEXT("Specular"), MP_Specular}, {TEXT("Normal"), MP_Normal}, {TEXT("Opacity"), MP_Opacity}, {TEXT("OpacityMask"), MP_OpacityMask},
+		{TEXT("AmbientOcclusion"), MP_AmbientOcclusion}, {TEXT("WorldPositionOffset"), MP_WorldPositionOffset}, {TEXT("SubsurfaceColor"), MP_SubsurfaceColor}};
 	return Map;
 }
 
@@ -123,8 +119,17 @@ FJson Snapshot(const FGraph& G)
 		FJson N = MakeShared<FJsonObject>();
 		N->SetStringField(TEXT("expression_id"), Id(E));
 		N->SetStringField(TEXT("class_name"), E->GetClass()->GetName());
-		N->SetBoolField(TEXT("settings_complete"), Supported(E));
-		Complete &= Supported(E);
+		FJson Settings = MakeShared<FJsonObject>();
+		const FExpressionKind* Kind = FindExpressionKind(E);
+		const bool bKnown = Kind && ReadSettings(*Kind, E, *Settings);
+		if (Kind) N->SetStringField(TEXT("kind"), Kind->Name);
+		N->SetObjectField(TEXT("settings"), Settings);
+		TArray<TSharedPtr<FJsonValue>> Position;
+		Position.Add(MakeShared<FJsonValueNumber>(E->MaterialExpressionEditorX));
+		Position.Add(MakeShared<FJsonValueNumber>(E->MaterialExpressionEditorY));
+		N->SetArrayField(TEXT("position"), Position);
+		N->SetBoolField(TEXT("settings_complete"), bKnown);
+		Complete &= bKnown;
 		if (auto* C = Cast<UMaterialExpressionConstant>(E)) N->SetNumberField(TEXT("value"), C->R);
 		if (auto* M = Cast<UMaterialExpressionMultiply>(E)) { N->SetNumberField(TEXT("const_a"), M->ConstA); N->SetNumberField(TEXT("const_b"), M->ConstB); }
 		if (auto* I = Cast<UMaterialExpressionFunctionInput>(E))
@@ -134,7 +139,6 @@ FJson Snapshot(const FGraph& G)
 			N->SetNumberField(TEXT("input_type"), I->InputType);
 			N->SetBoolField(TEXT("use_preview_as_default"), I->bUsePreviewValueAsDefault);
 			N->SetNumberField(TEXT("preview_value"), I->PreviewValue.X);
-			Complete &= I->InputType == FunctionInput_Scalar;
 		}
 		if (auto* O = Cast<UMaterialExpressionFunctionOutput>(E)) { N->SetStringField(TEXT("name"), O->OutputName.ToString()); N->SetStringField(TEXT("interface_id"), O->Id.ToString()); }
 		if (auto* C = Cast<UMaterialExpressionMaterialFunctionCall>(E)) N->SetStringField(TEXT("function_path"), C->MaterialFunction ? C->MaterialFunction->GetPathName() : TEXT(""));
@@ -196,13 +200,92 @@ UMaterialExpression* Find(const FGraph& G, const FJson& P, const TCHAR* Field)
 	return nullptr;
 }
 
-bool Number(const FJson& P, const TCHAR* Key, double Default, float& Out)
+/** settings, plus the flat fields that 1.0.24 introduced. */
+TSharedRef<FJsonObject> RequestedSettings(const FJson& P)
 {
-	double Value = Default;
-	if (P->HasField(Key) && !P->TryGetNumberField(Key, Value)) return false;
-	if (!FMath::IsFinite(Value) || FMath::Abs(Value) > MAX_flt) return false;
-	Out = static_cast<float>(Value); return true;
+	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+	const FJson* Settings = nullptr;
+	if (P->TryGetObjectField(TEXT("settings"), Settings)) for (const auto& Pair : (*Settings)->Values) Result->SetField(FString(*Pair.Key), Pair.Value);
+	for (const TCHAR* Key : { TEXT("name"), TEXT("value"), TEXT("const_a"), TEXT("const_b") })
+		if (const TSharedPtr<FJsonValue> Value = P->TryGetField(Key)) Result->SetField(Key, Value);
+	return Result;
 }
+
+/** Refuses settings the engine can't hold before anything in the asset changes. */
+bool CheckSettings(const FExpressionKind& Kind, const FJsonObject& Settings, FJson& R)
+{
+	FString Problem;
+	return WriteSettings(Kind, NewObject<UMaterialExpression>(GetTransientPackage(), Kind.Class()), Settings, Problem) || Fail(R, TEXT("INVALID_SETTING"), Problem);
+}
+
+bool ReadPosition(const FJson& P, FIntPoint& Out, FJson& R)
+{
+	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+	if (!P->HasField(TEXT("position"))) return true;
+	double X = 0.0, Y = 0.0;
+	if (!P->TryGetArrayField(TEXT("position"), Values) || Values->Num() != 2 || !(*Values)[0]->TryGetNumber(X) || !(*Values)[1]->TryGetNumber(Y) ||
+		!FMath::IsFinite(X) || !FMath::IsFinite(Y) || FMath::Max(FMath::Abs(X), FMath::Abs(Y)) > 1.0e6) return Fail(R, TEXT("INVALID_PARAMS"), TEXT("position must be [x, y]"));
+	Out = FIntPoint(FMath::RoundToInt32(X), FMath::RoundToInt32(Y));
+	return true;
+}
+
+/** Function inputs, function outputs and parameters are found by name, so a second one with that name is refused. */
+bool CheckName(const FGraph& G, const UClass* Class, const UMaterialExpression* Self, const FJsonObject& Settings, FJson& R)
+{
+	FString Text;
+	if (!Settings.TryGetStringField(TEXT("name"), Text)) return true;
+	const FName Name(*Text);
+	const bool bInput = Class == UMaterialExpressionFunctionInput::StaticClass(), bOutput = Class == UMaterialExpressionFunctionOutput::StaticClass();
+	for (UMaterialExpression* E : G.Expressions())
+	{
+		if (E == Self) continue;
+		const auto* I = Cast<UMaterialExpressionFunctionInput>(E); const auto* O = Cast<UMaterialExpressionFunctionOutput>(E);
+		const bool bSame = bInput ? I && I->InputName == Name : bOutput ? O && O->OutputName == Name : E->HasAParameterName() && E->GetParameterName() == Name;
+		if (bSame) return Fail(R, TEXT("DUPLICATE_NAME"), TEXT("Name already exists (FName comparison)"));
+	}
+	return true;
+}
+
+/** Packages that call the function: saved ones from the asset registry, and unsaved ones that are loaded. */
+TArray<FString> Callers(UMaterialFunction* Function)
+{
+	const FName Package = Function->GetOutermost()->GetFName();
+	TArray<FName> Names;
+	IAssetRegistry::GetChecked().GetReferencers(Package, Names);
+	for (TObjectIterator<UMaterialExpressionMaterialFunctionCall> It; It; ++It)
+	{
+		if (It->MaterialFunction != Function || It->GetOutermost() == GetTransientPackage()) continue;
+		// A deleted call stays loaded for Undo, but no graph holds it.
+		FGraph Owner;
+		Owner.Material = Cast<UMaterial>(It->GetOuter());
+		Owner.Function = Cast<UMaterialFunction>(It->GetOuter());
+		if (Owner.Expressions().Contains(*It)) Names.AddUnique(It->GetOutermost()->GetFName());
+	}
+	TArray<FString> Result;
+	for (const FName Name : Names) if (Name != Package) Result.AddUnique(Name.ToString());
+	Result.Sort();
+	return Result;
+}
+
+void AddCallers(const FGraph& G, const UMaterialExpression* E, FJsonObject& Out)
+{
+	if (!E->IsA<UMaterialExpressionFunctionInput>() && !E->IsA<UMaterialExpressionFunctionOutput>()) return;
+	TArray<TSharedPtr<FJsonValue>> Rows;
+	for (const FString& Caller : Callers(G.Function)) Rows.Add(MakeShared<FJsonValueString>(Caller));
+	Out.SetArrayField(TEXT("callers"), Rows);
+}
+
+/** Removing or retyping a pin breaks callers. Renaming doesn't: they follow the pin's ID. */
+bool AllowPinChange(const FGraph& G, const FJson& P, FJson& R)
+{
+	bool bAllowed = false;
+	P->TryGetBoolField(TEXT("allow_interface_change"), bAllowed);
+	const TArray<FString> Users = Callers(G.Function);
+	return bAllowed || Users.IsEmpty() || Fail(R, TEXT("INTERFACE_IN_USE"), TEXT("This changes a pin that is used by ") + FString::Join(Users, TEXT(", ")) + TEXT(". Pass allow_interface_change:true to go ahead, then update each of them"));
+}
+
+/** The editor finds parameters through a cached list that these edits don't touch. */
+void RefreshParameters(const FGraph& G) { if (G.Material) G.Material->BuildEditorParameterList(); }
 
 void CreateFunction(const FJson& P, FJson& R)
 {
@@ -222,29 +305,24 @@ void CreateExpression(const FJson& P, FJson& R)
 {
 	FGraph G;
 	if (!Resolve(P, G, R) || !Guard(P, G, R)) return;
-	FString Kind, Name, FunctionPath;
-	if (!P->TryGetStringField(TEXT("kind"), Kind)) { Fail(R, TEXT("INVALID_PARAMS"), TEXT("kind required")); return; }
-	UClass* Class = nullptr;
-	if (Kind == TEXT("Constant")) Class = UMaterialExpressionConstant::StaticClass();
-	if (Kind == TEXT("Multiply")) Class = UMaterialExpressionMultiply::StaticClass();
-	if (Kind == TEXT("FunctionInput")) Class = UMaterialExpressionFunctionInput::StaticClass();
-	if (Kind == TEXT("FunctionOutput")) Class = UMaterialExpressionFunctionOutput::StaticClass();
-	if (Kind == TEXT("FunctionCall")) Class = UMaterialExpressionMaterialFunctionCall::StaticClass();
-	if (!Class) { Fail(R, TEXT("UNSUPPORTED_EXPRESSION"), TEXT("Supported: Constant, Multiply, FunctionInput (Scalar), FunctionOutput, FunctionCall")); return; }
-	float Value, A, B;
-	if (!Number(P, TEXT("value"), 0, Value) || !Number(P, TEXT("const_a"), 0, A) || !Number(P, TEXT("const_b"), 1, B)) { Fail(R, TEXT("INVALID_PARAMS"), TEXT("Constants must be finite floats")); return; }
-	const bool Interface = Kind == TEXT("FunctionInput") || Kind == TEXT("FunctionOutput");
-	if (Interface)
-	{
-		if (!G.Function || !P->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty() || Name.Len() > 128 || FName(*Name).IsNone()) { Fail(R, TEXT("INVALID_INTERFACE"), TEXT("Named inputs/outputs require a function")); return; }
-		for (UMaterialExpression* E : G.Expressions())
-		{
-			const auto* I = Cast<UMaterialExpressionFunctionInput>(E); const auto* O = Cast<UMaterialExpressionFunctionOutput>(E);
-			if ((I && Kind == TEXT("FunctionInput") && I->InputName == FName(*Name)) || (O && Kind == TEXT("FunctionOutput") && O->OutputName == FName(*Name))) { Fail(R, TEXT("DUPLICATE_NAME"), TEXT("Interface name already exists (FName comparison)")); return; }
-		}
-	}
+	FString KindName, FunctionPath;
+	if (!P->TryGetStringField(TEXT("kind"), KindName)) { Fail(R, TEXT("INVALID_PARAMS"), TEXT("kind required")); return; }
+	const FExpressionKind* Kind = FindExpressionKind(KindName);
+	UClass* Class = Kind ? Kind->Class() : nullptr;
+	if (!Class) { Fail(R, TEXT("UNSUPPORTED_EXPRESSION"), TEXT("Unknown kind; see the tool schema for the supported ones")); return; }
+	const TSharedRef<FJsonObject> Settings = RequestedSettings(P);
+	const bool Interface = Class == UMaterialExpressionFunctionInput::StaticClass() || Class == UMaterialExpressionFunctionOutput::StaticClass();
+	if (Interface && (!G.Function || !Settings->HasField(TEXT("name")))) { Fail(R, TEXT("INVALID_INTERFACE"), TEXT("Named inputs/outputs require a function")); return; }
+	if (Class->GetDefaultObject<UMaterialExpression>()->HasAParameterName() && !Settings->HasField(TEXT("name"))) { Fail(R, TEXT("INVALID_SETTING"), TEXT("A parameter needs a name")); return; }
+	// The engine turns r and g on in a new mask. Naming channels means only those.
+	if (KindName == TEXT("ComponentMask") && !Settings->Values.IsEmpty())
+		for (const TCHAR* Channel : { TEXT("r"), TEXT("g"), TEXT("b"), TEXT("a") }) if (!Settings->HasField(Channel)) Settings->SetBoolField(Channel, false);
+	// The engine starts a new input as Vector3. This tool has always made Scalar ones, and callers rely on it.
+	if (KindName == TEXT("FunctionInput") && !Settings->HasField(TEXT("input_type"))) Settings->SetStringField(TEXT("input_type"), TEXT("Scalar"));
+	FIntPoint Position(0, 0);
+	if (!CheckSettings(*Kind, *Settings, R) || !CheckName(G, Class, nullptr, *Settings, R) || !ReadPosition(P, Position, R)) return;
 	UMaterialFunction* Target = nullptr;
-	if (Kind == TEXT("FunctionCall"))
+	if (KindName == TEXT("FunctionCall"))
 	{
 		if (!P->TryGetStringField(TEXT("function_path"), FunctionPath)) { Fail(R, TEXT("INVALID_PARAMS"), TEXT("function_path required")); return; }
 		Target = Cast<UMaterialFunction>(FSoftObjectPath(ToObjectPath(FunctionPath)).TryLoad());
@@ -259,10 +337,10 @@ void CreateExpression(const FJson& P, FJson& R)
 	UMaterialExpression* E = G.Function ? UMaterialEditingLibrary::CreateMaterialExpressionInFunction(G.Function, Class) : UMaterialEditingLibrary::CreateMaterialExpression(G.Material, Class);
 	if (!E) { G.Asset->GetOutermost()->SetDirtyFlag(WasDirty); Transaction.Cancel(); Fail(R, TEXT("CREATE_FAILED"), TEXT("Engine did not create expression")); return; }
 	E->Function = G.Function;
-	if (auto* C = Cast<UMaterialExpressionConstant>(E)) C->R = Value;
-	if (auto* M = Cast<UMaterialExpressionMultiply>(E)) { M->ConstA = A; M->ConstB = B; }
-	if (auto* I = Cast<UMaterialExpressionFunctionInput>(E)) { I->InputName = FName(*Name); I->InputType = FunctionInput_Scalar; }
-	if (auto* O = Cast<UMaterialExpressionFunctionOutput>(E)) O->OutputName = FName(*Name);
+	E->MaterialExpressionEditorX = Position.X;
+	E->MaterialExpressionEditorY = Position.Y;
+	FString Problem;
+	WriteSettings(*Kind, E, *Settings, Problem);
 	if (auto* C = Cast<UMaterialExpressionMaterialFunctionCall>(E))
 	{
 		if (!C->SetMaterialFunction(Target))
@@ -272,6 +350,7 @@ void CreateExpression(const FJson& P, FJson& R)
 			Fail(R, TEXT("FUNCTION_CALL_FAILED"), TEXT("Function call rejected; new expression removed")); return;
 		}
 	}
+	RefreshParameters(G);
 	G.Asset->MarkPackageDirty();
 	FJson Result = Snapshot(G); Result->SetStringField(TEXT("created_expression_id"), Id(E));
 	BuildSuccessResponse(R, Result);
@@ -286,6 +365,84 @@ bool Reaches(UMaterialExpression* From, UMaterialExpression* Target, TSet<UMater
 	return false;
 }
 
+void SetExpression(const FJson& P, FJson& R)
+{
+	FGraph G;
+	if (!Resolve(P, G, R) || !Guard(P, G, R)) return;
+	UMaterialExpression* E = Find(G, P, TEXT("expression_id"));
+	if (!E) { Fail(R, TEXT("EXPRESSION_NOT_FOUND"), TEXT("No expression with that expression_id")); return; }
+	const FExpressionKind* Kind = FindExpressionKind(E);
+	const TSharedRef<FJsonObject> Settings = RequestedSettings(P);
+	if (Settings->Values.IsEmpty() && !P->HasField(TEXT("position"))) { Fail(R, TEXT("INVALID_PARAMS"), TEXT("Supply settings or position")); return; }
+	if (!Kind && !Settings->Values.IsEmpty()) { Fail(R, TEXT("UNSUPPORTED_EXPRESSION"), TEXT("Only its position can be changed")); return; }
+	FIntPoint Position(E->MaterialExpressionEditorX, E->MaterialExpressionEditorY);
+	if (!ReadPosition(P, Position, R) || (Kind && !CheckSettings(*Kind, *Settings, R)) || !CheckName(G, E->GetClass(), E, *Settings, R)) return;
+	if (Settings->HasField(TEXT("input_type")) && !AllowPinChange(G, P, R)) return;
+	const FScopedTransaction Transaction(NSLOCTEXT("UEMCP", "SetMaterialExpression", "Change material expression"));
+	G.Modify(); E->SetFlags(RF_Transactional); E->Modify();
+	E->MaterialExpressionEditorX = Position.X;
+	E->MaterialExpressionEditorY = Position.Y;
+	FString Problem;
+	if (Kind) WriteSettings(*Kind, E, *Settings, Problem);
+	RefreshParameters(G);
+	G.Asset->MarkPackageDirty();
+	FJson Result = Snapshot(G); AddCallers(G, E, *Result);
+	BuildSuccessResponse(R, Result);
+}
+
+void ClearInput(FExpressionInput& Input)
+{
+	Input.Expression = nullptr;
+	Input.OutputIndex = 0;
+	Input.SetMask(0, 0, 0, 0, 0);
+}
+
+void DeleteExpression(const FJson& P, FJson& R)
+{
+	FGraph G;
+	if (!Resolve(P, G, R) || !Guard(P, G, R)) return;
+	UMaterialExpression* E = Find(G, P, TEXT("expression_id"));
+	if (!E) { Fail(R, TEXT("EXPRESSION_NOT_FOUND"), TEXT("No expression with that expression_id")); return; }
+	if ((E->IsA<UMaterialExpressionFunctionInput>() || E->IsA<UMaterialExpressionFunctionOutput>()) && !AllowPinChange(G, P, R)) return;
+	const FScopedTransaction Transaction(NSLOCTEXT("UEMCP", "DeleteMaterialExpression", "Delete material expression"));
+	G.Modify(); E->SetFlags(RF_Transactional); E->Modify();
+	int32 Disconnected = 0;
+	for (UMaterialExpression* Other : G.Expressions())
+		for (int32 I = 0; FExpressionInput* Input = Other->GetInput(I); ++I)
+			if (Input->Expression == E) { Other->SetFlags(RF_Transactional); Other->Modify(); ClearInput(*Input); ++Disconnected; }
+	if (G.Material)
+		for (int32 Root = 0; Root < MP_MAX; ++Root)
+			if (FExpressionInput* Input = G.Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Root)); Input && Input->Expression == E) { ClearInput(*Input); ++Disconnected; }
+	// Not marked as garbage: Undo puts this same object back.
+	if (G.Function) G.Function->GetExpressionCollection().RemoveExpression(E); else G.Material->GetExpressionCollection().RemoveExpression(E);
+	RefreshParameters(G);
+	G.Asset->MarkPackageDirty();
+	FJson Result = Snapshot(G); Result->SetNumberField(TEXT("disconnected"), Disconnected); AddCallers(G, E, *Result);
+	BuildSuccessResponse(R, Result);
+}
+
+/** The input that a request names. To stays null for a material property. */
+FExpressionInput* Destination(const FGraph& G, const FJson& P, bool Property, UMaterialExpression*& To, FJson& R)
+{
+	FExpressionInput* Input = nullptr;
+	if (Property)
+	{
+		FString Name;
+		if (!G.Material || G.Material->MaterialDomain != MD_Surface || !P->TryGetStringField(TEXT("property"), Name) || !Properties().Contains(Name)) { Fail(R, TEXT("INVALID_PROPERTY"), TEXT("A Surface material and a supported property name are required")); return nullptr; }
+		const EMaterialProperty Prop = Properties()[Name];
+		if (!G.Material->IsPropertyActive(Prop)) { Fail(R, TEXT("INACTIVE_PROPERTY"), TEXT("Material property is inactive")); return nullptr; }
+		Input = G.Material->GetExpressionInputForProperty(Prop);
+	}
+	else
+	{
+		To = Find(G, P, TEXT("to_expression_id")); FString Name;
+		if (!To || !P->TryGetStringField(TEXT("input_name"), Name) || Name.IsEmpty()) { Fail(R, TEXT("INVALID_PIN"), TEXT("Destination and explicit input_name required")); return nullptr; }
+		for (int32 I = 0; FExpressionInput* Candidate = To->GetInput(I); ++I) if (InputName(To, I) == FName(*Name)) { if (Input) { Fail(R, TEXT("AMBIGUOUS_PIN"), TEXT("Input name is ambiguous")); return nullptr; } Input = Candidate; }
+	}
+	if (!Input) { Fail(R, TEXT("INVALID_PIN"), TEXT("Input does not exist")); return nullptr; }
+	return Input;
+}
+
 void Connect(const FJson& P, FJson& R, bool Property)
 {
 	FGraph G;
@@ -293,30 +450,33 @@ void Connect(const FJson& P, FJson& R, bool Property)
 	UMaterialExpression* From = Find(G, P, TEXT("from_expression_id"));
 	double Index = 0.0;
 	if (!From || !P->TryGetNumberField(TEXT("output_index"), Index) || !FMath::IsFinite(Index) || Index < 0 || Index >= From->GetOutputs().Num() || Index != FMath::FloorToDouble(Index)) { Fail(R, TEXT("INVALID_PIN"), TEXT("Source expression and explicit valid output_index required")); return; }
-	FExpressionInput* Input = nullptr;
 	UMaterialExpression* To = nullptr;
-	if (Property)
-	{
-		FString Name;
-		if (!G.Material || G.Material->MaterialDomain != MD_Surface || !P->TryGetStringField(TEXT("property"), Name) || !Properties().Contains(Name)) { Fail(R, TEXT("INVALID_PROPERTY"), TEXT("Surface material and EmissiveColor/BaseColor/Roughness required")); return; }
-		const EMaterialProperty Prop = Properties()[Name];
-		if (!G.Material->IsPropertyActive(Prop)) { Fail(R, TEXT("INACTIVE_PROPERTY"), TEXT("Material property is inactive")); return; }
-		Input = G.Material->GetExpressionInputForProperty(Prop);
-	}
-	else
-	{
-		To = Find(G, P, TEXT("to_expression_id")); FString Name;
-		if (!To || !P->TryGetStringField(TEXT("input_name"), Name) || Name.IsEmpty()) { Fail(R, TEXT("INVALID_PIN"), TEXT("Destination and explicit input_name required")); return; }
-		for (int32 I = 0; FExpressionInput* Candidate = To->GetInput(I); ++I) if (InputName(To, I) == FName(*Name)) { if (Input) { Fail(R, TEXT("AMBIGUOUS_PIN"), TEXT("Input name is ambiguous")); return; } Input = Candidate; }
-		TSet<UMaterialExpression*> Seen;
-		if (Reaches(From, To, Seen)) { Fail(R, TEXT("GRAPH_CYCLE"), TEXT("Expression cycle rejected")); return; }
-	}
-	if (!Input) { Fail(R, TEXT("INVALID_PIN"), TEXT("Input does not exist")); return; }
+	FExpressionInput* Input = Destination(G, P, Property, To, R);
+	if (!Input) return;
+	TSet<UMaterialExpression*> Seen;
+	if (To && Reaches(From, To, Seen)) { Fail(R, TEXT("GRAPH_CYCLE"), TEXT("Expression cycle rejected")); return; }
 	bool Replace = false; P->TryGetBoolField(TEXT("replace"), Replace);
 	if (Input->Expression && !Replace) { Fail(R, TEXT("INPUT_CONNECTED"), TEXT("Explicit replace:true required")); return; }
 	const FScopedTransaction Transaction(NSLOCTEXT("UEMCP", "ConnectMaterialExpression", "Connect material expression"));
 	G.Modify(); if (To) { To->SetFlags(RF_Transactional); To->Modify(); }
 	Input->Connect(static_cast<int32>(Index), From);
+	G.Asset->MarkPackageDirty();
+	BuildSuccessResponse(R, Snapshot(G));
+}
+
+void Disconnect(const FJson& P, FJson& R)
+{
+	FGraph G;
+	if (!Resolve(P, G, R) || !Guard(P, G, R)) return;
+	const bool Property = P->HasField(TEXT("property"));
+	if (Property == P->HasField(TEXT("to_expression_id"))) { Fail(R, TEXT("INVALID_PARAMS"), TEXT("Supply either property, or to_expression_id and input_name")); return; }
+	UMaterialExpression* To = nullptr;
+	FExpressionInput* Input = Destination(G, P, Property, To, R);
+	if (!Input) return;
+	if (!Input->Expression) { Fail(R, TEXT("NOT_CONNECTED"), TEXT("That input has no connection")); return; }
+	const FScopedTransaction Transaction(NSLOCTEXT("UEMCP", "DisconnectMaterialInput", "Disconnect material input"));
+	G.Modify(); if (To) { To->SetFlags(RF_Transactional); To->Modify(); }
+	ClearInput(*Input);
 	G.Asset->MarkPackageDirty();
 	BuildSuccessResponse(R, Snapshot(G));
 }
@@ -419,6 +579,9 @@ void RegisterMaterialGraphAuthoring(FMCPCommandRegistry& Registry)
 {
 	Registry.Register(TEXT("create_material_function"), &MaterialAuthoring::CreateFunction);
 	Registry.Register(TEXT("create_material_expression"), &MaterialAuthoring::CreateExpression);
+	Registry.Register(TEXT("set_material_expression"), &MaterialAuthoring::SetExpression);
+	Registry.Register(TEXT("delete_material_expression"), &MaterialAuthoring::DeleteExpression);
+	Registry.Register(TEXT("disconnect_material_input"), &MaterialAuthoring::Disconnect);
 	Registry.Register(TEXT("connect_material_expressions"), [](const auto& P, auto& R) { MaterialAuthoring::Connect(P, R, false); });
 	Registry.Register(TEXT("connect_material_property"), [](const auto& P, auto& R) { MaterialAuthoring::Connect(P, R, true); });
 	Registry.Register(TEXT("update_material_graph"), &MaterialAuthoring::Update);

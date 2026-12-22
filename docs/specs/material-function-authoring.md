@@ -1,11 +1,21 @@
 # Material-function authoring
 
-UEMCP 1.0.24 adds a bounded native TCP workflow for regular material functions.
-It does not require Python or Remote Control permissions for graph operations.
-The first supported expressions are scalar FunctionInput, FunctionOutput,
-Constant, Multiply, and FunctionCall. Texture nodes, custom HLSL, layer/blend
-functions, interface deletion/rename and arbitrary property editing are not
-part of this surface.
+Bounded native TCP tools build and change materials and regular material
+functions. They need no Python or Remote Control permissions.
+
+`create_material_expression` adds one of these kinds:
+
+| Group | Kinds |
+|---|---|
+| Constants | `Constant`, `Constant2Vector`, `Constant3Vector`, `Constant4Vector` |
+| Maths | `Add`, `Subtract`, `Multiply`, `Divide`, `Min`, `Max`, `LinearInterpolate`, `Clamp`, `Power`, `Saturate`, `OneMinus`, `Abs`, `Frac`, `Floor`, `Normalize`, `DotProduct`, `CrossProduct`, `AppendVector`, `ComponentMask`, `Sine`, `Fresnel` |
+| Sources | `Time`, `VertexColor`, `TextureCoordinate`, `Panner` |
+| Parameters | `ScalarParameter`, `VectorParameter`, `StaticSwitchParameter`, `TextureSampleParameter2D` |
+| Textures | `TextureObject`, `TextureSample` |
+| Functions | `FunctionInput`, `FunctionOutput`, `FunctionCall` |
+
+Not supported: custom HLSL, layer and blend functions, material function
+instances, and setting properties outside the published `settings`.
 
 ## Workflow
 
@@ -23,8 +33,8 @@ part of this surface.
    use Unreal FName comparisons. Replacing a connection requires `replace:true`.
 5. Call `update_material_graph` on the function. Add a FunctionCall to a material
    with `function_path` referencing the function, then wire it with
-   `connect_material_property` to EmissiveColor, BaseColor or Roughness. The
-   property must be active on a Surface material. Supply the function's required
+   `connect_material_property`, for example to BaseColor or Normal. The property
+   must be active on a Surface material. Supply the function's required
    inputs through connections; an unconnected required input is a compile error.
 6. Call `update_material_graph` on the consumer material. Poll
    `get_material_compile_status` until complete or error, with a caller deadline.
@@ -33,9 +43,34 @@ part of this surface.
 The default `get_material_graph` representation remains the legacy editor graph.
 Source responses identify nodes by `expression_id` (MaterialExpressionGuid),
 not the legacy wrapper NodeGuid. Function interfaces have separate
-`interface_id` values. `material_inputs` keys are Unreal EMaterialProperty numeric
+`interface_id` values. Each node's `settings` uses the same names as the editing
+tools. `material_inputs` keys are Unreal EMaterialProperty numeric
 values. Unsupported expression settings are marked incomplete; readback is not
 an arbitrary graph cloning format.
+
+## Changing a graph
+
+Each call below needs the current `expected_revision` and is one Undo step.
+
+- `create_material_expression` takes `settings` and an optional `position`. A
+  setting the kind doesn't have, or a value Unreal can't hold, returns
+  `INVALID_SETTING` with the accepted ones, and nothing changes.
+- `set_material_expression` changes settings or the position of an existing node.
+  Settings you leave out stay as they are.
+- `disconnect_material_input` clears one node input or one material property.
+- `delete_material_expression` removes a node and every connection to it.
+
+A `FunctionInput` is `Scalar` unless you give an `input_type`. `sampler_type`
+follows the texture unless you set it. Naming any `ComponentMask`
+channel when you create it turns the others off. Parameter names, function input
+names and function output names must be unique in the graph.
+
+Renaming a function input or output is safe: callers follow its `interface_id`.
+Deleting one, or changing its `input_type`, can break callers. When the function
+has any, the call returns `INTERFACE_IN_USE` and names them; pass
+`allow_interface_change:true` to go ahead. Afterwards run `update_material_graph`
+on the function and then on each package in `callers`. The list covers saved
+packages in the asset registry and unsaved ones that are loaded.
 
 ## Mutation and compilation boundaries
 
@@ -80,7 +115,7 @@ Revision checks concern the serialized source fields, not every asset property.
 ## Deployment and verification
 
 Sync the plugin, build with the editor closed, relaunch, and restart the MCP
-client. New commands require 1.0.24; older plugins reject unknown commands. Server
+client. The set, delete and disconnect commands and `settings` require 1.0.31, the others 1.0.24; older plugins reject unknown commands. Server
 schemas alone do not deploy C++ changes. Runtime verification targets the owned
 UEMCPFixture host, never an external project.
 
@@ -105,8 +140,10 @@ Its test-only Remote Control permissions allow host Undo/Redo and shutdown;
 authoring itself uses TCP. The output root is retained for diagnosis and must be
 removed after retaining needed compact evidence and stopping owned processes.
 
-Cross-version qualification, texture/layer workflows, interface changes and visual
-shader acceptance require their own qualification. Passing this gate does not
+`UEMCP.MaterialGraph.Editing` covers typed settings, interface edits, disconnect,
+delete, refusals and Undo/Redo headless.
+
+Cross-version qualification, layer workflows and visual shader acceptance require their own qualification. Passing this gate does not
 qualify them.
 
 ## Engine references

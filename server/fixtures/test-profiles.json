@@ -837,6 +837,18 @@
         "cases": ["UEMCP.GameplayAbilities.Authoring"]
       }]
     },
+    "native-material-graph-editing": {
+      "runner": "native",
+      "scope": "Typed settings, interface edits, disconnect, delete, refusals and Undo/Redo on unsaved materials and material functions.",
+      "capabilities": ["engine", "nullrhi"],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPMaterialGraphTests.cpp"
+      ],
+      "suites": [{
+        "name": "native",
+        "cases": ["UEMCP.MaterialGraph.Editing"]
+      }]
+    },
     "native-fixture-lifetime-chooser": {
       "runner": "native",
       "scope": "Caller-held destination survives refused multi-asset Chooser provisioning on a fresh owned fixture host with Chooser authoring.",
