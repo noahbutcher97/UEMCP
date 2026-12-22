@@ -168,6 +168,7 @@ namespace UEMCP
 		RegisterReflectionHandlers(*this);
 		RegisterGraphTraversalHandlers(*this);
 		RegisterRigVMHandlers(*this);
+		RegisterRigVMAuthoringHandlers(*this);
 		RegisterEdgeCaseHandlers(*this);
 		RegisterDataSourceHandlers(*this);
 		RegisterPhysicsAssetHandlers(*this);

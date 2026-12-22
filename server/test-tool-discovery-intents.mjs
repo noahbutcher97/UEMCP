@@ -35,6 +35,9 @@ function assertTopIncludesAny(query, expectedAny, maxResults = 5) {
 }
 
 assertTopIncludes('Control Rig pins and links', 'get_rigvm_graph');
+assertTopIncludes('add a node to a Control Rig graph', 'edit_rigvm_graph');
+assertTopIncludes('compile Control Rig', 'compile_rigvm_asset');
+assertTopIncludes('search Control Rig node types', 'find_rigvm_node_types');
 assertTopIncludes('offline RigVM graph', 'read_saved_asset_inspection');
 assertTopIncludes('direct saved RigVM pin links', 'read_package_inspection');
 assertTopIncludes('Chooser rows without export', 'read_package_inspection');

@@ -1412,6 +1412,55 @@ toolsets:
         params:
           asset_path: { type: string, required: true }
           max_pins: { type: integer, required: false, description: "Reject models that exceed this pin count (default 4096)." }
+      find_rigvm_node_types:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: false
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["Control Rig node palette", "search rig units"]
+        description: Search the Control Rig / RigVM node types this editor can add, by name, keyword or category. Returns struct paths with their pins, and template notations, to pass to edit_rigvm_graph.
+        params:
+          query: { type: string, required: true, description: "Words that must all match." }
+          limit: { type: integer, required: false, description: "1 to 50, default 20." }
+      edit_rigvm_graph:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: false
+        offline_fallback: false
+        aliases: ["add Control Rig node", "connect Control Rig pins", "author RigVM graph"]
+        description: "Edit a live Control Rig / RigVM graph: add, remove and move nodes, set pin defaults, connect and disconnect pins. All operations apply or none do, as one Undo step in the rig editor. Read get_rigvm_graph first and pass its revision. Does not compile or save."
+        params:
+          asset_path: { type: string, required: true }
+          expected_revision: { type: string, required: true, description: "revision from get_rigvm_graph or the previous edit." }
+          graph_path: { type: string, required: false, description: "Graph path from get_rigvm_graph; default is the main graph." }
+          operations: { type: array, required: true, description: "1 to 64 operations, applied in order: add_node, remove_node, move_node, set_default, connect, disconnect." }
+      compile_rigvm_asset:
+        status: shipped
+        availability_layer: tcp-55558
+        transport_layer: tcp-55558
+        requires_editor: true
+        requires_pie: false
+        mutates_asset: true
+        mutates_level: false
+        saves_asset: false
+        compiles_asset: true
+        offline_fallback: false
+        aliases: ["compile Control Rig"]
+        description: Compile a live Control Rig / RigVM asset and return its errors and warnings. Does not save.
+        params:
+          asset_path: { type: string, required: true }
       export_asset_inspection:
         status: shipped
         availability_layer: tcp-55558
