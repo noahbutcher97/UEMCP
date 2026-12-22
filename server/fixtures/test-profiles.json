@@ -825,6 +825,18 @@
         "cases": ["UEMCP.RigVM.GraphEditing"]
       }]
     },
+    "native-gameplay-abilities": {
+      "runner": "native",
+      "scope": "Create, change, refuse and Undo on unsaved gameplay ability and effect Blueprints. Skips where Gameplay Abilities is disabled.",
+      "capabilities": ["engine", "nullrhi"],
+      "fixturePaths": [
+        "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPGameplayAbilityTests.cpp"
+      ],
+      "suites": [{
+        "name": "native",
+        "cases": ["UEMCP.GameplayAbilities.Authoring"]
+      }]
+    },
     "native-fixture-lifetime-chooser": {
       "runner": "native",
       "scope": "Caller-held destination survives refused multi-asset Chooser provisioning on a fresh owned fixture host with Chooser authoring.",

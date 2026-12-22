@@ -12,7 +12,7 @@ import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } f
 const t = new TestRunner('Owned project reads and MCP wire');
 const root = fileURLToPath(new URL('./fixtures/uemcp-fixture/', import.meta.url));
 const hashes = {
-  'UEMCPFixture.uproject': '8731e48502aac746d9fe575d5f56bea997f7c6f0aa949da3ead907c8bc4f1cc0',
+  'UEMCPFixture.uproject': '2e8475c57346fa262531a24afcd4b104fd82a9b806bb030fb6ded3338c1ced4f',
   'Config/DefaultGameplayTags.ini': '11eac0c3272b752e18dbb41de20f0e6a6bb24ce8da50a1ddfd88b899c05c7a89',
   'Config/DefaultEngine.ini': '7c651ad2491cd42d99b6152c15a90917c9477eaedfd2e6ce591f75d6c29c0195',
 };
@@ -21,6 +21,7 @@ const plugins = [
   { name: 'AndroidFileServer', enabled: false },
   { name: 'UEMCP', enabled: true },
   { name: 'Chooser', enabled: true },
+  { name: 'GameplayAbilities', enabled: true },
   { name: 'RemoteControl', enabled: true },
   { name: 'PythonScriptPlugin', enabled: true },
 ];

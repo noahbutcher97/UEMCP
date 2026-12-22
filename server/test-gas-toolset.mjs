@@ -1,4 +1,5 @@
 // Planned-only toolsets remain visible as unavailable, never as callable tools.
+// The gas toolset is callable except for its one planned tool.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -8,9 +9,9 @@ import { ToolsetManager } from './toolset-manager.mjs';
 import { ToolIndex } from './tool-index.mjs';
 import { createCanonicalScratchRoot, cleanupCanonicalScratchRoot, TestRunner } from './test-helpers.mjs';
 
-const t = new TestRunner('Planned GAS Toolset Official Client Tests');
+const t = new TestRunner('GAS Toolset Official Client Tests');
 // Definition fixtures use the real loader, then replace only in-memory data.
-// Empty configuration/defaults must not be mistaken for nonempty planned GAS.
+// Empty configuration/defaults must not be mistaken for a planned-only toolset.
 for (const fixture of [{}, { toolsets: {} }]) {
   const index = new ToolIndex();
   const manager = new ToolsetManager({ isLayerAvailable: async () => true }, index);
@@ -35,6 +36,22 @@ for (const emptyTools of [undefined, {}]) {
   const row = (await manager.listToolsets()).find(toolset => toolset.name === 'actors');
   t.assert(row.toolCount === 0 && row.available && row.enabled, `empty tool definitions ${JSON.stringify(emptyTools) || 'omitted'} remain valid on an available layer`);
 }
+{
+  const index = new ToolIndex();
+  const manager = new ToolsetManager({ isLayerAvailable: async () => true }, index);
+  await manager.load();
+  const data = manager.getToolsData();
+  data.toolsets.geometry = { layer: 'tcp-55558', description: 'Planned only', tools: { planned_thing: { status: 'planned', description: 'Not built' } } };
+  index.build(data);
+  const row = (await manager.listToolsets()).find(toolset => toolset.name === 'geometry');
+  t.assert(row?.toolCount === 0 && row.available === false && row.enabled === false && /planned|not implemented/i.test(row.reason || ''),
+    'a planned-only toolset is listed as unavailable with its implementation status');
+  const result = await manager.enable(['geometry', 'actors'], { source: 'project_context' });
+  t.assert(result.enabled.includes('actors') && !result.enabled.includes('geometry') && result.unavailable.includes('geometry')
+    && result.blocked.some(entry => entry.toolset === 'geometry' && entry.code === 'TOOLSET_NOT_IMPLEMENTED'),
+  'a healthy transport cannot enable a planned-only toolset');
+  t.assert(index.search('planned_thing').every(entry => entry.toolset !== 'geometry'), 'planned tools stay excluded from search');
+}
 const prefix = 'uemcp-gas-toolset-';
 const scratch = createCanonicalScratchRoot(prefix);
 const workspace = join(scratch, 'empty');
@@ -43,7 +60,8 @@ mkdirSync(workspace);
 mkdirSync(root);
 const uprojectPath = join(root, 'GasFixture.uproject');
 writeFileSync(uprojectPath, '{"FileVersion":3}\n');
-const gasTools = ['create_gameplay_effect', 'create_gameplay_ability', 'modify_gameplay_effect', 'create_attribute_set'];
+const gasTools = ['get_gameplay_asset', 'create_gameplay_ability', 'create_gameplay_effect', 'modify_gameplay_ability', 'modify_gameplay_effect'];
+const planned = 'create_attribute_set';
 const calls = [];
 const app = await createUemcpServer({
   env: {}, cwd: workspace, workspaceRoots: [], writeProjectCodenames: false,
@@ -64,11 +82,9 @@ try {
   await client.connect(clientTransport);
   // Official listTools loads output validators before any callTool invocation.
   const initialTools = await client.listTools();
-  t.assert(gasTools.every(name => !initialTools.tools.some(tool => tool.name === name)), 'planned GAS tools are absent from initial tools/list');
-  const initial = (await call('list_toolsets')).structuredContent;
-  const initialGas = initial.toolsets.find(row => row.name === 'gas');
-  t.assert(initialGas?.toolCount === 0 && initialGas.available === false && initialGas.enabled === false, 'configured GAS is listed with zero callable tools and unavailable');
-  t.assert(/planned|not implemented/i.test(initialGas?.reason || ''), 'unattached listing explains implementation status');
+  t.assert([...gasTools, planned].every(name => !initialTools.tools.some(tool => tool.name === name)), 'GAS tools are absent before the toolset is enabled');
+  const initialGas = (await call('list_toolsets')).structuredContent.toolsets.find(row => row.name === 'gas');
+  t.assert(initialGas?.toolCount === gasTools.length && initialGas.enabled === false, 'GAS lists its callable tools and stays off by default');
   await call('attach_project', { uproject_path: uprojectPath, allow_outside_client_roots: true });
   const attached = (await call('list_toolsets')).structuredContent;
   const offline = attached.toolsets.find(row => row.name === 'offline');
@@ -76,23 +92,18 @@ try {
   const noOpEnable = (await call('enable_toolset', { toolsets: [] })).structuredContent;
   t.assert(noOpEnable.enabled.length === 0 && noOpEnable.unavailable.length === 0 && noOpEnable.blocked.length === 0, 'empty toolset enable request stays a successful no-op');
   await call('connection_info', { force_reconnect: true });
-  const result = (await call('enable_toolset', { toolsets: ['gas', 'actors'] })).structuredContent;
-  t.assert(result.enabled.includes('actors') && !result.enabled.includes('gas') && result.unavailable.includes('gas'), 'healthy transport enables implemented actors but cannot enable empty GAS');
-  t.assert(result.blocked.some(row => row.toolset === 'gas' && row.code === 'TOOLSET_NOT_IMPLEMENTED'), 'enable explains planned-only GAS rather than editor connectivity');
-  const listed = (await call('list_toolsets')).structuredContent;
-  const gas = listed.toolsets.find(row => row.name === 'gas');
-  t.assert(gas?.available === false && gas.enabled === false && gas.toolCount === 0, 'GAS stays unavailable with healthy transport');
+  const result = (await call('enable_toolset', { toolsets: ['gas'] })).structuredContent;
+  t.assert(result.enabled.includes('gas') && result.blocked.length === 0, 'GAS enables on a healthy transport');
   const tools = await client.listTools();
-  t.assert(gasTools.every(name => !tools.tools.some(tool => tool.name === name)), 'enable does not publish unimplemented tools');
-  const search = (await call('find_tools', { query: 'create_gameplay_effect' })).structuredContent;
-  t.assert(Array.isArray(search.results) && search.results.every(row => row.toolset !== 'gas'), 'planned GAS tools stay excluded from search');
-  for (const name of gasTools) {
-    const described = await call('describe_tool', { tool: name });
-    t.assert(described.isError === true, `${name} has no callable dispatcher entry`);
-    const dispatched = await call('call_mutating_tool', { tool: name, arguments: { name: 'Unimplemented' } });
-    t.assert(dispatched.isError === true, `${name} cannot be invoked through the mutation dispatcher`);
-  }
-  t.assert(!calls.some(type => gasTools.includes(type)), 'no planned GAS command reaches the transport');
+  t.assert(gasTools.every(name => tools.tools.some(tool => tool.name === name)) && !tools.tools.some(tool => tool.name === planned), 'enabling publishes the callable tools only');
+  const effect = { asset_path: '/Game/Test/GE_Burn', settings: { duration_policy: 'HasDuration', duration: 5, granted_tags: ['Fixture.State.Stunned'] } };
+  t.assert(!(await call('create_gameplay_effect', effect)).isError && calls.includes('create_gameplay_effect'), 'a create call reaches the editor transport');
+  const before = calls.length;
+  t.assert((await call('modify_gameplay_effect', { asset_path: '/Game/Test/GE_Burn', settings: { cooldown_effect: null } })).isError === true && calls.length === before,
+    'an ability setting on an effect is refused before the transport');
+  t.assert((await call('call_tool', { tool: 'create_gameplay_ability', arguments: { asset_path: '/Game/Test/GA_X' } })).isError === true && calls.length === before,
+    'the read dispatcher refuses a create call');
+  t.assert((await call('describe_tool', { tool: planned })).isError === true, 'the planned tool has no dispatcher entry');
 } catch (error) {
   t.assert(false, 'official SDK GAS lifecycle', error.stack);
 } finally {

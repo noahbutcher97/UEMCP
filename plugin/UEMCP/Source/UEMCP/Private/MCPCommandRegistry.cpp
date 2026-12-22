@@ -12,6 +12,7 @@
 #include "DataSourceHandlers.h"
 #include "PhysicsAssetHandlers.h"
 #include "EdgeCaseHandlers.h"
+#include "GameplayAbilityHandlers.h"
 #include "GraphTraversalHandlers.h"
 #include "ReflectionWalker.h"
 #include "SidecarSaveHook.h"
@@ -169,6 +170,7 @@ namespace UEMCP
 		RegisterGraphTraversalHandlers(*this);
 		RegisterRigVMHandlers(*this);
 		RegisterRigVMAuthoringHandlers(*this);
+		RegisterGameplayAbilityHandlers(*this);
 		RegisterEdgeCaseHandlers(*this);
 		RegisterDataSourceHandlers(*this);
 		RegisterPhysicsAssetHandlers(*this);

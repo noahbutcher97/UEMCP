@@ -91,6 +91,7 @@ import {
   getM5GeometryToolDefs,
   executeM5GeometryTool,
 } from './m5-geometry-tools.mjs';
+import { getGameplayAbilityToolDefs, executeGameplayAbilityTool } from './gameplay-ability-tools.mjs';
 import {
   createEditorUtilityExecutor,
   pythonExecDisabledResponse,
@@ -1096,6 +1097,7 @@ export async function createUemcpServer(options = {}) {
       { name: 'input-and-pie', defs: getM5InputPieToolDefs(), execute: executeM5InputPieTool },
       { name: 'geometry', defs: getM5GeometryToolDefs(), execute: executeM5GeometryTool },
       { name: 'editor-utility', defs: editorDefs, execute: editorUtilityExecutor },
+      { name: 'gas', defs: getGameplayAbilityToolDefs(), execute: executeGameplayAbilityTool },
     ];
 
     for (const group of m5ToolsetGroups) {

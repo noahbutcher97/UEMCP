@@ -124,3 +124,18 @@ For a saved read, call `export_asset_inspection` with the package path and `kind
 With Unreal closed, call `read_saved_asset_inspection` to read that export. It reports the snapshot origin and source SHA-256 and rejects a changed source package, a mismatched payload digest or an unsupported schema. Unsaved editor changes are visible through the live tool while the saved snapshot continues to describe the disk version. After saving new changes, export again to refresh the snapshot.
 
 For a first-time disk read, call `read_package_inspection` with `asset_path` and `kind` (`rigvm` or `chooser`). It reads a monolithic editor package under the attached project's Content directory, up to 64 MiB. No editor or prior export is required. The response identifies its origin as `raw_package` and records the package version, SHA-256, completeness and issues. Use the graph path to distinguish identical local pin names. Check issues before interpreting a partial table. Requests for stripped, cooked or unsupported layouts can fail. Source selection is explicit. A raw read creates no snapshot. A rig larger than the response budget (4,096 pins, 1,024 nodes, 4,096 links or 256K characters of text) returns the graphs that fit with `truncated: true`, and `graph_summaries` counts the saved and returned nodes and links of every graph. Pass one of its paths as `graph_path` to read that graph alone; the result then reports that graph's issues only.
+
+## Gameplay abilities and effects
+
+The `gas` toolset needs the Gameplay Abilities plugin in the project; without it every call returns `GAMEPLAY_ABILITIES_DISABLED`. UEMCP reaches the plugin by reflection, so projects that leave it off are unaffected.
+
+1. Create with `create_gameplay_ability` or `create_gameplay_effect`, optionally with a `parent_class` and `settings`. `parent_class` takes a `/Script` class, a `/Game` Blueprint path, or the class path that a read returns. A refused setting leaves no asset behind.
+2. Read with `get_gameplay_asset`. It decodes the settings below and returns the engine's own `validation_errors`.
+3. Change with `modify_gameplay_ability` or `modify_gameplay_effect`. Every setting applies or none do, as one Undo step. Settings you leave out stay as they are.
+4. Compile with `compile_blueprint`, then save.
+
+Ability settings cover the tag lists, `instancing_policy`, `net_execution_policy`, `cost_effect` and `cooldown_effect`. Effect settings cover duration, `period`, `modifiers`, `cues`, stacking, the tags the effect has and grants, and its tag requirements. `CONFLICTING_SETTINGS` means Unreal would ignore the setting for that duration policy, such as a period on an Instant effect.
+
+`modifiers`, `cues` and tag lists are replaced whole, so read them first and send every row you want to keep. A modifier takes a plain `magnitude` or a `set_by_caller` tag. The reader returns curves, attribute-based and custom magnitudes as `magnitude_text`; replacing `modifiers` drops them, along with a modifier's own tag requirements, which it returns as `source_requirements` and `target_requirements`. A tag query appears as `query_text`, such as `AnyTagsMatch(State.Stunned, State.Down)`; these tools neither write nor clear it. There is no check for a change made since your read, so read again if someone else is editing the asset. Tags and attributes must already exist in the project. Attribute sets are C++ classes, so `create_attribute_set` stays planned.
+
+To see an effect at runtime, start PIE and use the console command `ShowDebug AbilitySystem`; these tools read and change assets, not running characters.

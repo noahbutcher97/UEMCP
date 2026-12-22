@@ -237,7 +237,7 @@ await runCase('each dispatcher runs only its own requirement class', async () =>
 
     for (const [name, label] of [
       ['attach_project', 'management tool'],
-      ['create_gameplay_effect', 'planned tool'],
+      ['create_attribute_set', 'planned tool'],
       ['no_such_tool', 'unknown tool'],
     ]) {
       const response = await dispatch(transport, name, {});

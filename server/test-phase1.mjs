@@ -387,7 +387,8 @@ console.log('\n═══ Test 4: ToolIndex search quality ═══');
 const searchTests = [
   // Exact name matches — these should be rock solid
   { query: 'spawn actor', expectTop: 'spawn_actor' },
-  { query: 'gameplay effect', expectAny: ['read_gameplay_tags', 'search_gameplay_tags'] },
+  { query: 'gameplay effect', expectAny: ['create_gameplay_effect'] },
+  { query: 'gameplay tag', expectAny: ['list_gameplay_tags', 'search_gameplay_tags'] },
   // Substring/prefix matches — verify top5 contains a sensible result
   { query: 'montage', expectAny: ['create_montage', 'add_montage_section', 'get_montage_full'] },
   { query: 'property', expectAny: ['get_actor_properties', 'rc_get_property', 'set_actor_property'] },
@@ -411,9 +412,9 @@ for (const t of searchTests) {
   }
 }
 
-const excludedResults = toolIndex.search('create_gameplay_effect get_audio_asset_info');
+const excludedResults = toolIndex.search('create_attribute_set get_audio_asset_info');
 const excludedNames = excludedResults.map(r => r.toolName);
-for (const excluded of ['create_gameplay_effect', 'get_audio_asset_info']) {
+for (const excluded of ['create_attribute_set', 'get_audio_asset_info']) {
   assert(!excludedNames.includes(excluded),
     `ToolIndex excludes planned/non-discoverable tool "${excluded}"`);
 }

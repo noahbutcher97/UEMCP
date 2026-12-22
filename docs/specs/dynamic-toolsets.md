@@ -34,7 +34,7 @@ These are always visible to Claude regardless of which toolsets are enabled:
 | `actors` | 10 | TCP:55558 | Spawn, delete, transform, properties, viewport, screenshot |
 | `blueprints-write` | 27 | TCP:55558 | Create BP, add components, nodes, variables, compile |
 | `widgets` | 7 | TCP:55558 | Create UMG widgets, add elements, bind events |
-| `gas` | 0 callable (4 planned) | TCP:55558 | Planned GE, GA, and AttributeSet authoring; handlers are not implemented |
+| `gas` | 5 (1 planned) | TCP:55558 | Create, read and change gameplay abilities and effects; AttributeSet creation is planned |
 | `blueprint-read` | 8 | TCP:55558 | BP introspection (info, variables, functions, components, dispatchers), Widget BP, Niagara |
 | `asset-registry` | 2 | TCP:55558 | Live asset dependencies, referencers, reverse-dependency checks, and DataTable contents |
 | `materials` | 5 | TCP:55558 | Create material/instance, set parameters, list parameters, material graph read |
@@ -95,12 +95,11 @@ This historical deduplication removed 6 redundant tools from the early v2 design
 
 ## Typical Workflows
 
-**Checking GAS availability**:
+**Gameplay effect session**:
 ```
-Claude: list_toolsets()
-→ gas: toolCount 0, available false, enabled false
 Claude: enable_toolset({ toolsets: ["gas"] })
-→ unavailable: ["gas"], blocked reason: TOOLSET_NOT_IMPLEMENTED
+Claude: create_gameplay_effect({ asset_path: "/Game/Effects/GE_Burn", settings: { duration_policy: "HasDuration", duration: 4 } })
+→ GAMEPLAY_ABILITIES_DISABLED when the project leaves the Gameplay Abilities plugin off
 ```
 
 **Level design session**:
