@@ -50,6 +50,15 @@ for `/Script/PCG.PCGSettings`. The initial 5.3.2 live setup stopped before PIE
 because `LevelEditorSubsystem.new_level` accepts a single argument on that
 version. The one-argument fixture setup completed both cycles with the same DLL.
 
+### Start that times out (2026-12-22)
+
+`UEMCP.PIEOwnership.TimedOutStart` holds the editor's game thread until a guarded
+start gives up waiting, then frees it. If the stop ran first, the late start is
+refused with `PIE_SESSION_RELEASED`. If the late start ran first, the stop that
+followed it cancels the queued request before play begins. Plugin 1.0.28 passed
+on UE 5.8.4 Win64, along with the rest of the native suite (76 passed, 3 labelled
+skips). The case waits on the plugin's own game-thread hand-off, not on a TCP client.
+
 ### Win64 plugin packaging
 
 The first UE 5.3.2 `BuildPlugin` run stopped in UnrealHeaderTool because two
