@@ -171,7 +171,7 @@ bool FUEMCPGameplayAbilityAuthoring::RunTest(const FString&)
 	const FJson Queried = FAsset::Settings(Effect.Call(TEXT("get_gameplay_asset")));
 	TestTrue(FString::Printf(TEXT("The query is reported: %s"), *FAsset::Text(Queried)),
 		Queried && Queried->GetObjectField(TEXT("ongoing_requirements"))->HasField(TEXT("query_text")) &&
-		Queried->GetObjectField(TEXT("ongoing_requirements"))->GetStringField(TEXT("query_text")).Contains(TEXT("Fixture.Combat.Block")));
+		Queried->GetObjectField(TEXT("ongoing_requirements"))->GetStringField(TEXT("query_text")) == TEXT("AnyTagsMatch(Fixture.Combat.Block)"));
 
 	{
 		const TSharedRef<FPathPermissionList> Folders = FAssetToolsModule::GetModule().Get().GetWritableFolderPermissionList();

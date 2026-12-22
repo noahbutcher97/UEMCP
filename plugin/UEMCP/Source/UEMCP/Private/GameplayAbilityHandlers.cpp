@@ -554,6 +554,15 @@ FString AttributeName(const FValueRef& Field)
 	return Attribute && Attribute->GetOwnerStruct() ? Attribute->GetOwnerStruct()->GetPathName() + TEXT(".") + Attribute->GetName() : FString();
 }
 
+/** Written out from the conditions; the query's own description is empty when code built it. */
+FString QueryText(const FGameplayTagQueryExpression& Expression)
+{
+	TArray<FString> Parts;
+	for (const FGameplayTag& Tag : Expression.TagSet) Parts.Add(Tag.ToString());
+	for (const FGameplayTagQueryExpression& Inner : Expression.ExprSet) Parts.Add(QueryText(Inner));
+	return StaticEnum<EGameplayTagQueryExprType>()->GetNameStringByValue(static_cast<int64>(Expression.ExprType)) + TEXT("(") + FString::Join(Parts, TEXT(", ")) + TEXT(")");
+}
+
 FJson ReadRequirements(const FValueRef& Field)
 {
 	FJson Entry = MakeShared<FJsonObject>();
@@ -561,7 +570,12 @@ FJson ReadRequirements(const FValueRef& Field)
 	Entry->SetArrayField(TEXT("ignore"), TagValues(Field.Child(TEXT("IgnoreTags")).As<FGameplayTagContainer>()));
 	// These tools don't edit queries, but an effect with only a query is not unconditional.
 	const FGameplayTagQuery* Query = Field.Child(TEXT("TagQuery")).As<FGameplayTagQuery>();
-	if (Query && !Query->IsEmpty()) Entry->SetStringField(TEXT("query_text"), Query->GetDescription());
+	if (Query && !Query->IsEmpty())
+	{
+		FGameplayTagQueryExpression Expression;
+		Query->GetQueryExpr(Expression);
+		Entry->SetStringField(TEXT("query_text"), QueryText(Expression));
+	}
 	return Entry;
 }
 
