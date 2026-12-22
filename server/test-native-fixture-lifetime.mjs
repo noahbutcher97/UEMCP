@@ -28,6 +28,8 @@ const families = [
 // UEMCPTests uses transient objects and one test-only dispatch entry whose owner is
 // the editor process. Its registration check belongs to native-core.
 const otherUnits = ['MCPServerTransportPolicyTests.cpp', 'UEMCPPieViewportPixelsTests.cpp', 'UEMCPTestObject.cpp', 'UEMCPTests.cpp'];
+// Author and reload each need their own editor process, so run-world-fixture.mjs runs these cases, not a profile.
+const worldFixture = ['UEMCPWorldMapFixtureTests.proposal.cpp', 'WorldPackageReader.proposal.h', 'SummaryAllocationPreflight.proposal.h', 'BoundedPackageArchive.proposal.h'];
 const sharedHeaders = ['UEMCPAnimationFixtureChecks.h', 'UEMCPFixtureLifetime.h', 'UEMCPTestObject.h'];
 const isNativeSource = file => /\.(?:cpp|h|inl|hpp|cxx|cc)$/i.test(file);
 function checkSources(root, classified) {
@@ -41,7 +43,7 @@ function checkSources(root, classified) {
   }
   return files;
 }
-checkSources(base, [...families.map(([file]) => file), ...otherUnits, ...sharedHeaders]);
+checkSources(base, [...families.map(([file]) => file), ...otherUnits, ...worldFixture, ...sharedHeaders]);
 for (const profile of [core, rendered, rig]) {
   const required = families.filter(([, route]) => route === profile).flatMap(([, , cases]) => cases);
   const manifest = loadTestProfile(profile);

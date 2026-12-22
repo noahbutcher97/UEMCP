@@ -204,7 +204,7 @@ export async function prepareFixtureHost({ repoRoot = ROOT, outputRoot, engineRo
   return { manifestPath: join(outputRoot, 'host-manifest.json'), uprojectPath: join(outputRoot, 'host/UEMCPFixture.uproject'), manifest };
 }
 
-export async function validateFixtureHost({ repoRoot = ROOT, outputRoot, fixtureVersion, sourceIdentityImpl = sourceIdentity, verifyOwnedFixtureImpl, authoredAsset, materialLifecycleAssets, materialGraphAssets, projectPorts }) {
+export async function validateFixtureHost({ repoRoot = ROOT, outputRoot, fixtureVersion, sourceIdentityImpl = sourceIdentity, verifyOwnedFixtureImpl, authoredAsset, materialLifecycleAssets, materialGraphAssets, projectPorts, worldRun }) {
   outputRoot = safePath(outputRoot);
   const manifest = json(safePath(join(outputRoot, 'host-manifest.json')));
   if (manifest.schemaVersion !== 1 || manifest.outputRoot !== outputRoot || manifest.repoRoot !== resolve(repoRoot) || !manifest.invocationId) throw new Error('Host ownership mismatch');
@@ -239,6 +239,12 @@ export async function validateFixtureHost({ repoRoot = ROOT, outputRoot, fixture
       if (manifest.files.some(file => file.destination === asset)) throw new Error('Material lifecycle asset must not replace staged source');
       if (materialLifecycleAssets === 'required' || actual.includes(asset)) expected.push(asset);
     }
+    expected.sort();
+  }
+  if (worldRun !== undefined) {
+    if (!/^[a-f0-9]{32}$/.test(worldRun)) throw new Error('Invalid World fixture run');
+    const map = `Content/__UEMCPWorld/${worldRun}/L_PlacedActors.umap`;
+    if (actual.includes(map)) expected.push(map);
     expected.sort();
   }
   if (projectPorts !== undefined) {
