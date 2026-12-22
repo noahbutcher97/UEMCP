@@ -94,8 +94,8 @@ await check('source resolves existing owned tabs without opening or focusing', (
   assert.ok(resolver.includes('Info.bIsActive'));
 });
 await check('source confines output with normalized project boundary', () => {
-  const resolver = body(helper, 'bool ResolveCaptureOutputPath', 'bool CaptureWidgetToPng');
-  for (const token of ['FPaths::CollapseRelativeDirectories(Full)', 'ProjectRoot += TEXT("/")', 'Full.StartsWith(ProjectRoot, ESearchCase::IgnoreCase)', 'Candidate += TEXT(".png")']) assert.ok(resolver.includes(token), token);
+  const resolver = body(helper, 'bool ConfineOutputPathToProject', 'bool CaptureWidgetToPng');
+  for (const token of ['FPaths::CollapseRelativeDirectories(Full)', 'ProjectRoot += TEXT("/")', 'Full.StartsWith(ProjectRoot, ESearchCase::IgnoreCase)', 'Candidate += TEXT(".png")', 'return ConfineOutputPathToProject(Candidate,']) assert.ok(resolver.includes(token), token);
 });
 await check('source guards Slate and emits PNG with bounded inline bytes', () => {
   assert.ok(helper.includes('FApp::CanEverRender() && FSlateApplication::IsInitialized()'));
