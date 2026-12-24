@@ -80,6 +80,7 @@
     "plugin/UEMCP/Source/UEMCP/Private/StateAuthoring.h",
     "plugin/UEMCP/Source/UEMCP/Private/Tests/EdgeOnlyBPSerializerTests.cpp",
     "plugin/UEMCP/Source/UEMCP/Private/Tests/MCPServerTransportPolicyTests.cpp",
+    "plugin/UEMCP/Source/UEMCP/Private/Tests/MCPThreadMarshalTests.cpp",
     "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPAnimationFixtureChecks.h",
     "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPAssetEditorCaptureTests.cpp",
     "plugin/UEMCP/Source/UEMCP/Private/Tests/UEMCPBlueprintHandlerTests.cpp",

@@ -4,6 +4,7 @@
 #include "GraphActionAuthoring.h"
 #include "MCPCommandRegistry.h"
 #include "MCPServerRunnable.h"
+#include "MCPThreadMarshal.h"
 #include "SidecarMenuHook.h"
 #include "SidecarSaveHook.h"
 
@@ -101,6 +102,7 @@ namespace
 		// is created — honors the Register-before-start invariant documented in MCPCommandRegistry.h.
 		UEMCP::FMCPCommandRegistry::Get();
 
+		UEMCP::SetGameThreadCallsStopped(false);
 		GServerRunnable = new FMCPServerRunnable(GListenerSocket);
 		GServerThread = FRunnableThread::Create(GServerRunnable, TEXT("UEMCPServerThread"), 0, TPri_Normal);
 
@@ -120,6 +122,8 @@ namespace
 
 	void StopTcpServer()
 	{
+		// Before the join below, which blocks the game thread that a request in progress is waiting for.
+		UEMCP::SetGameThreadCallsStopped(true);
 		if (GServerRunnable)
 		{
 			GServerRunnable->Stop();

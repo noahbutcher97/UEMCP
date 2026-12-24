@@ -33,7 +33,7 @@ const families = [
 // Transport and pixels exercise values. UEMCPTestObject supplies a reflected type.
 // UEMCPTests uses transient objects and one test-only dispatch entry whose owner is
 // the editor process. Its registration check belongs to native-core.
-const otherUnits = ['MCPServerTransportPolicyTests.cpp', 'UEMCPPieViewportPixelsTests.cpp', 'UEMCPTestObject.cpp', 'UEMCPTests.cpp'];
+const otherUnits = ['MCPServerTransportPolicyTests.cpp', 'MCPThreadMarshalTests.cpp', 'UEMCPPieViewportPixelsTests.cpp', 'UEMCPTestObject.cpp', 'UEMCPTests.cpp'];
 // Author and reload each need their own editor process, so run-world-fixture.mjs runs these cases, not a profile.
 const worldFixture = ['UEMCPWorldMapFixtureTests.proposal.cpp', 'WorldPackageReader.proposal.h', 'SummaryAllocationPreflight.proposal.h', 'BoundedPackageArchive.proposal.h'];
 const sharedHeaders = ['UEMCPAnimationFixtureChecks.h', 'UEMCPFixtureLifetime.h', 'UEMCPTestObject.h'];

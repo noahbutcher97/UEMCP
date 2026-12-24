@@ -105,9 +105,17 @@ namespace UEMCP
 			(*HandlerPtr)(ParamsCopy, *SharedOut);
 		}, /*TimeoutSeconds=*/30.0, &WallClockSeconds);
 
+		if (!bDispatched && AreGameThreadCallsStopped())
+		{
+			BuildErrorResponse(OutResponse,
+				FString::Printf(TEXT("the editor is closing; '%s' was not completed"), *CommandType),
+				TEXT("EDITOR_CLOSING"));
+			UE_LOG(LogUEMCPDispatch, Log, TEXT("'%s' cancelled: the editor is closing"), *CommandType);
+			return;
+		}
 		if (!bDispatched)
 		{
-			// 30s timeout — game thread saturated or editor shutting down. Emit a typed
+			// 30s timeout — game thread saturated. Emit a typed
 			// error envelope so the caller doesn't trip the belt-and-suspenders branch
 			// below with a misleading "did not populate a response". The orphaned
 			// ticker callback may still complete later and write into SharedOut — harmless,

@@ -20,7 +20,7 @@
  * tick, and crashes inside Kismet's compiler. Audit F-1 (D79) flagged this as
  * the single highest-severity systemic finding pre-Wave-4.
  *
- * This helper centralizes the one-shot ticker + TPromise pattern so the migration is
+ * This helper centralizes the queue-and-wait pattern so the migration is
  * a single change at the dispatch site rather than 17 per-handler edits.
  */
 namespace UEMCP
@@ -32,11 +32,12 @@ namespace UEMCP
 	 * - If already on the game thread, runs `Work` inline (no ticker hop) —
 	 *   prevents self-deadlock if a handler ever ends up dispatched from GT.
 	 * - On non-GT callers, queues `Work` to the core game-thread ticker and
-	 *   blocks via `TFuture::WaitFor`. Returns true when `Work` completed,
-	 *   false on timeout.
-	 * - The internal promise is shared (TSharedPtr); on timeout the caller
-	 *   moves on but the queued task can still complete safely without
-	 *   touching freed state.
+	 *   blocks until it finishes. Returns true when `Work` completed, false on
+	 *   timeout or once SetGameThreadCallsStopped(true) is in effect.
+	 * - The internal call state is shared; on timeout the caller moves on but
+	 *   the queued task can still complete safely without touching freed state.
+	 * - The queued task may also be destroyed without running, which is what a
+	 *   closing editor does to it.
 	 *
 	 * CALLER RESPONSIBILITY (D87 audit-queue note): on the timeout path the
 	 * outer caller stack frame unwinds, but the queued ticker callback may still
@@ -55,4 +56,12 @@ namespace UEMCP
 		TFunction<void()> Work,
 		double TimeoutSeconds = 30.0,
 		double* OutWallClockSeconds = nullptr);
+
+	/**
+	 * While stopped, RunOnGameThread refuses calls from other threads, and callers already waiting return false within
+	 * about 50 ms with their work cancelled if it hasn't started. The module stops calls before it joins the server
+	 * thread: the join blocks the game thread, so a call waiting for that thread could only end by timing out.
+	 */
+	void SetGameThreadCallsStopped(bool bStopped);
+	bool AreGameThreadCallsStopped();
 }
