@@ -218,6 +218,7 @@ establish that an item is still open.
 | EN-1: size filtering for registry queries | `query_asset_registry` takes `min_size_bytes`, `max_size_bytes` and `sort_by: size`, over the saved file size. |
 | EN-5: declared parameters versus handler reads | `test-tool-parameter-reads.mjs` follows each plugin command's code and fails when a declared parameter is never read. It found `resolution_x` and `resolution_y` on `take_screenshot`, which were accepted and ignored; they are removed, and `get_viewport_screenshot` takes a size. |
 | BUG-3: compile errors from `add_blueprint_timer` | Verified locally, 2026-11-19. |
+| Editor crash when a request arrives during shutdown | [PR #100](https://github.com/noahbutcher97/UEMCP/pull/100), plugin 1.0.33. A waiting call returns `EDITOR_CLOSING` and its unstarted work is cancelled. On UE 5.8.4 Win64, requests sent while the editor closed crashed 1.0.32 in 4 of 4 launches and 1.0.33 in 0 of 4; closing fell from about 32 s to 3 to 4 s. `UEMCP.ThreadMarshal.StopReleasesWaitingCalls` passes there. |
 | EN-37: saved import tables and dependencies | [PR #76](https://github.com/noahbutcher97/UEMCP/pull/76). |
 | OPS-1, OPS-3: 1.0.24 release and first UE 5.9 consumer check | Published at `35ab176`, 2026-11-27; the UE 5.7 target was excluded by the owner. |
 
