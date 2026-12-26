@@ -10514,7 +10514,7 @@ var NPM_RUNTIME_LIMITS = Object.freeze({
 });
 var RELEASE_GATES = Object.freeze({
   claude: Object.freeze({ versions: frozenVersions(["2.1.210"]) }),
-  codex: Object.freeze({ versions: frozenVersions(["0.144.4"]) }),
+  codex: Object.freeze({ versions: frozenVersions(["0.144.4", "0.180.0"]) }),
   gemini: Object.freeze({ versions: frozenVersions(["0.41.2"]) }),
   vscode: Object.freeze({ versions: frozenVersions(["1.128.1"]) })
 });
@@ -17790,7 +17790,7 @@ var LEDGER_FAILURES = /* @__PURE__ */ new Set([
 ]);
 var PRIVATE_PROTOCOL_LAUNCH2 = /* @__PURE__ */ new WeakMap();
 var CODEX_NATIVE_MUTATION_CHARACTERIZATION = Object.freeze({
-  version: "0.144.4",
+  versions: Object.freeze(["0.144.4", "0.180.0"]),
   fresh_add_exit_code: 0,
   same_name_add_exit_code: 0,
   same_name_replaces_existing_table: true,
@@ -18537,7 +18537,7 @@ function createCodexAdapter({
     return Object.freeze({ writable_paths: writable, read_only_paths: [...readOnly.values()] });
   }
   async function runNativeAdd(context, operation, stagedHome) {
-    if (context.launch.version !== CODEX_NATIVE_MUTATION_CHARACTERIZATION.version || operation.external_write !== true) {
+    if (!CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions.includes(context.launch.version) || operation.external_write !== true) {
       fail10("Codex native add is outside its release-gated contract", "UNSUPPORTED_NATIVE_MUTATION");
     }
     if (!absolutePath3(stagedHome) || pathIdentity3(stagedHome) === pathIdentity3(operation.allowed_root)) {

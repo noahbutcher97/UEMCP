@@ -52,7 +52,7 @@ const LEDGER_FAILURES = new Set([
 const PRIVATE_PROTOCOL_LAUNCH = new WeakMap();
 
 export const CODEX_NATIVE_MUTATION_CHARACTERIZATION = Object.freeze({
-  version: '0.144.4',
+  versions: Object.freeze(['0.144.4', '0.180.0']),
   fresh_add_exit_code: 0,
   same_name_add_exit_code: 0,
   same_name_replaces_existing_table: true,
@@ -902,7 +902,7 @@ export function createCodexAdapter({
   }
 
   async function runNativeAdd(context, operation, stagedHome) {
-    if (context.launch.version !== CODEX_NATIVE_MUTATION_CHARACTERIZATION.version || operation.external_write !== true) {
+    if (!CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions.includes(context.launch.version) || operation.external_write !== true) {
       fail('Codex native add is outside its release-gated contract', 'UNSUPPORTED_NATIVE_MUTATION');
     }
     if (!absolutePath(stagedHome) || pathIdentity(stagedHome) === pathIdentity(operation.allowed_root)) {
