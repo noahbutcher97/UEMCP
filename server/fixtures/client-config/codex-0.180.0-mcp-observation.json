@@ -1,0 +1,34 @@
+{
+  "version": "0.180.0",
+  "fresh_add_exit_code": 0,
+  "same_name_add_exit_code": 0,
+  "same_name_replaced_existing_table": true,
+  "existing_file_add_preserved_exact_bytes": false,
+  "existing_file_add_normalized_crlf": true,
+  "isolated_home_files_after_fresh_add": [
+    "config.toml"
+  ],
+  "isolated_home_directories_outside_temp": [
+    "tmp"
+  ],
+  "list_json_includes": [
+    "name",
+    "enabled",
+    "disabled_reason",
+    "transport",
+    "startup_timeout_sec",
+    "tool_timeout_sec",
+    "auth_status"
+  ],
+  "get_json_includes": [
+    "name",
+    "enabled",
+    "disabled_reason",
+    "transport",
+    "enabled_tools",
+    "disabled_tools",
+    "startup_timeout_sec",
+    "tool_timeout_sec"
+  ],
+  "activation_proven": false
+}

@@ -349,13 +349,16 @@ if (!worker) {
   const runnerCalls = [];
   const runner = Object.freeze({
     async run(command, args, options) {
+      const result = await baseRunner.run(command, args, options);
+      const codexHome = options?.env?.CODEX_HOME;
       runnerCalls.push(Object.freeze({
         command,
         args: Object.freeze([...(args ?? [])]),
         cwd: options?.cwd ?? null,
-        codex_home: options?.env?.CODEX_HOME ?? null,
+        codex_home: codexHome ?? null,
+        codex_home_entries: codexHome && args?.includes('add') ? Object.freeze(await fs.readdir(codexHome)) : null,
       }));
-      return await baseRunner.run(command, args, options);
+      return result;
     },
   });
   const vscodeData = resolve(join(root, 'vscode-data'));
@@ -490,9 +493,12 @@ if (!worker) {
         t.assert(noOp.operations.every(operation => operation.client_id !== 'codex'), 'Codex second plan is a no-op');
 
         const nativeRoot = resolve(join(root, 'codex-native-create'));
+        // Codex writes fewer files when its home is under the system temp directory, which a real installation is not.
+        const nativeTemp = resolve(join(nativeRoot, 'system-temp'));
+        mkdirSync(nativeTemp, { recursive: true });
         const nativeIsolated = {
           ...isolated,
-          env: { ...isolated.env, CODEX_HOME: resolve(join(nativeRoot, 'codex')) },
+          env: { ...isolated.env, CODEX_HOME: resolve(join(nativeRoot, 'codex')), TEMP: nativeTemp, TMP: nativeTemp },
           localState: createLocalState({
             root: resolve(join(nativeRoot, 'state')),
             aclRestrictor: async () => {},
@@ -526,6 +532,7 @@ if (!worker) {
         t.assert(addCalls.length === 1
           && resolve(addCalls[0].cwd) === resolve(addCalls[0].codex_home)
           && resolve(addCalls[0].cwd) !== resolve(nativeOperation.allowed_root), 'Codex native add receives only the transaction-owned staging home');
+        t.assert(JSON.stringify([...(addCalls[0]?.codex_home_entries ?? [])].sort()) === JSON.stringify(['config.toml', 'tmp']), `Codex native add runs outside the system temp directory and leaves only its config and helper directory (${addCalls[0]?.codex_home_entries?.join(', ')})`);
         const nativeDocument = existsSync(nativeLocations.user.path)
           ? parseTomlDocument(await fs.readFile(nativeLocations.user.path), { pathLabel: 'installed Codex native-created config' })
           : null;

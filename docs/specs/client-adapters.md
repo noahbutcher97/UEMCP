@@ -170,7 +170,10 @@ Codex workspace trust is derived from the exact project entry in the user's
 workspaces; the deepest active layer wins over user configuration. The host
 CLI's MCP registry is shared state, while desktop activation is not proven by
 the CLI. A fresh absent user file may use release-gated `mcp add` only against
-transaction-owned staging, followed by exact-byte replacement. Existing files
+transaction-owned staging, followed by exact-byte replacement. Codex also leaves
+a `tmp` helper directory there, unless its home is under the system temp
+directory. The adapter declares it disposable, so it is checked for links and
+discarded with the stage; any other extra output is refused. Existing files
 use parser-backed targeted edits. Other native mutation is disabled.
 
 Gemini workspace trust is derived from its effective folder-trust setting,

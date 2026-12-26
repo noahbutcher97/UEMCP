@@ -3510,11 +3510,15 @@ for (const representation of ['dotted', 'inline']) {
     t.assert(serialized.includes('args_sha256') && serialized.includes('API_TOKEN'), 'Codex conflict evidence retains hash and environment-key diagnostics');
     t.assert(!runner.calls.some(call => call.args.includes('add')), 'Codex conflict inspection never invokes the dangerous native replacement path');
 
-    const observed = JSON.parse(sample('codex-0.144.4-mcp-observation.json'));
-    t.assert(observed.version === CODEX_NATIVE_MUTATION_CHARACTERIZATION.version, 'Codex native mutation characterization is version-bound');
-    t.assert(observed.same_name_add_exit_code === 0 && observed.same_name_replaced_existing_table, 'Codex same-name add replacement hazard remains locked');
-    t.assert(JSON.stringify(observed.isolated_home_files_after_fresh_add) === JSON.stringify(['config.toml']) && CODEX_NATIVE_MUTATION_CHARACTERIZATION.native_add_existing_allowed === false, 'Codex fresh-add containment permits no existing-table native mutation');
-    t.assert(observed.existing_file_add_preserved_exact_bytes === false && observed.existing_file_add_normalized_crlf === true, 'Codex existing-file add reformatting remains locked as a parser-path guard');
+    t.assert(JSON.stringify(CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions) === JSON.stringify(RELEASE_GATES.codex.versions), 'every gated Codex release has a native mutation characterization');
+    for (const version of CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions) {
+      const observed = JSON.parse(sample(`codex-${version}-mcp-observation.json`));
+      t.assert(observed.version === version, `Codex ${version} native mutation characterization is version-bound`);
+      t.assert(JSON.stringify(observed.isolated_home_directories_outside_temp) === JSON.stringify(CODEX_NATIVE_MUTATION_CHARACTERIZATION.isolated_home_disposable_directories), `Codex ${version} helper directory is declared disposable`);
+      t.assert(observed.same_name_add_exit_code === 0 && observed.same_name_replaced_existing_table, 'Codex same-name add replacement hazard remains locked');
+      t.assert(JSON.stringify(observed.isolated_home_files_after_fresh_add) === JSON.stringify(['config.toml']) && CODEX_NATIVE_MUTATION_CHARACTERIZATION.native_add_existing_allowed === false, 'Codex fresh-add containment permits no existing-table native mutation');
+      t.assert(observed.existing_file_add_preserved_exact_bytes === false && observed.existing_file_add_normalized_crlf === true, 'Codex existing-file add reformatting remains locked as a parser-path guard');
+    }
   } finally {
     cleanup(root);
   }

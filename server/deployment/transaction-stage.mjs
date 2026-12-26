@@ -205,23 +205,27 @@ export function createTransactionStage({ state, fsImpl, windowsNative, localStat
     if (unsafe || cleanup.unsafe) fail('native stage parent is unsafe', 'UNSAFE_WRITABLE_PATH');
   }
 
-  async function inspectStage(stageRoot, relativePath) {
+  // Disposable directories are client scratch space. Their entries are still checked for links, and removed with the stage.
+  async function inspectStage(stageRoot, relativePath, disposableDirectories) {
     const expectedParts = relativePath.replace(/\\/g, '/').split('/');
     const expected = new Set();
     for (let index = 0; index < expectedParts.length; index += 1) {
       expected.add(expectedParts.slice(0, index + 1).join('/'));
     }
     const observed = [];
-    async function visit(directory, prefix = '') {
+    let entryCount = 0;
+    async function visit(directory, prefix = '', disposable = false) {
       const names = await fsImpl.readdir(directory);
       for (const name of names.sort()) {
         const relativeName = prefix ? `${prefix}/${name}` : name;
-        observed.push(relativeName);
-        if (observed.length > MAX_STAGE_ENTRIES) fail('native stage exceeds its entry limit', 'UNEXPECTED_STAGED_OUTPUT');
+        entryCount += 1;
+        if (entryCount > MAX_STAGE_ENTRIES) fail('native stage exceeds its entry limit', 'UNEXPECTED_STAGED_OUTPUT');
         const path = join(directory, name);
         const stat = await fsImpl.lstat(path);
         if (stat.isSymbolicLink()) fail('native stage contains a linked entry', 'UNEXPECTED_STAGED_OUTPUT');
-        if (stat.isDirectory()) await visit(path, relativeName);
+        const entryDisposable = disposable || (prefix === '' && stat.isDirectory() && disposableDirectories.includes(name));
+        if (!entryDisposable) observed.push(relativeName);
+        if (stat.isDirectory()) await visit(path, relativeName, entryDisposable);
         else if (!stat.isFile() || Number(stat.nlink) !== 1) fail('native stage contains an unsafe entry', 'UNEXPECTED_STAGED_OUTPUT');
       }
     }
@@ -245,10 +249,16 @@ export function createTransactionStage({ state, fsImpl, windowsNative, localStat
   async function runStagedWrite(path, mutate, {
     seed_bytes: seedBytes = Buffer.alloc(0),
     stage_relative_path: relativePath,
+    disposable_directories: disposableDirectories = [],
     parse: parseResult,
   } = {}) {
     if (state.phase !== 'applying') fail('staged writes are available only during apply', 'TRANSACTION_NOT_APPLYING');
     if (typeof mutate !== 'function' || !safeStageRelativePath(relativePath)) fail('staged write contract is invalid', 'INVALID_EXTERNAL_WRITE');
+    const stageTopLevel = relativePath.replace(/\\/g, '/').split('/')[0].toLowerCase();
+    if (!Array.isArray(disposableDirectories) || disposableDirectories.some(name => !safeStageRelativePath(name)
+      || /[\\/]/.test(name) || name.toLowerCase() === stageTopLevel)) {
+      fail('staged write disposable directories are invalid', 'INVALID_EXTERNAL_WRITE');
+    }
     if (!Buffer.isBuffer(seedBytes) && !(seedBytes instanceof Uint8Array)) fail('staged write seed requires bytes', 'INVALID_TRANSACTION_BYTES');
     const seed = Buffer.from(seedBytes);
     if (seed.length > MAX_CONFIG_BYTES) fail('staged write seed exceeds its byte limit', 'CONFIG_BYTE_LIMIT');
@@ -295,7 +305,7 @@ export function createTransactionStage({ state, fsImpl, windowsNative, localStat
       await handle.close();
       handle = null;
       await mutate(stagedPath, Object.freeze({ root: stageRoot, relative_path: relativePath }));
-      await inspectStage(stageRoot, relativePath.replace(/\\/g, '/'));
+      await inspectStage(stageRoot, relativePath.replace(/\\/g, '/'), disposableDirectories);
       const stagedFingerprint = await capture(stagedPath, [stageRoot], true);
       if (!stagedFingerprint.exists || stagedFingerprint.kind !== 'file' || stagedFingerprint.link_kind !== 'none') {
         fail('native stage did not produce a safe config file', 'UNEXPECTED_STAGED_OUTPUT');

@@ -60,6 +60,8 @@ export const CODEX_NATIVE_MUTATION_CHARACTERIZATION = Object.freeze({
   existing_file_add_preserved_exact_bytes: false,
   existing_file_add_normalized_crlf: true,
   isolated_home_files_after_fresh_add: Object.freeze(['config.toml']),
+  // Codex keeps command helpers here. It skips them when CODEX_HOME is under the system temp directory.
+  isolated_home_disposable_directories: Object.freeze(['tmp']),
 });
 
 export class CodexAdapterError extends Error {
@@ -964,6 +966,7 @@ export function createCodexAdapter({
         }, {
           seed_bytes: current.bytes,
           stage_relative_path: 'config.toml',
+          disposable_directories: CODEX_NATIVE_MUTATION_CHARACTERIZATION.isolated_home_disposable_directories,
           parse: bytes => parseTomlDocument(bytes, { pathLabel: 'Codex native-created user config' }),
         });
         const after = await readCurrentDocument(fsImpl, operation.path, 'Codex native-created user config');
