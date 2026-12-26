@@ -1485,13 +1485,15 @@ async function rejectedError(fn) {
   t.assert(Object.isFrozen(CLIENT_IDS) && JSON.stringify(CLIENT_IDS) === JSON.stringify(['claude', 'codex', 'gemini', 'vscode']), 'client IDs are closed, ordered, and frozen');
   t.assert(Object.isFrozen(RELEASE_GATES) && Object.values(RELEASE_GATES).every(Object.isFrozen), 'release gates are deeply frozen');
   t.assert(JSON.stringify(RELEASE_GATES.claude.versions) === JSON.stringify(['2.1.210']), 'Claude release gate is exact');
-  t.assert(JSON.stringify(RELEASE_GATES.codex.versions) === JSON.stringify(['0.144.4']), 'Codex release gate is exact');
+  t.assert(JSON.stringify(RELEASE_GATES.codex.versions) === JSON.stringify(['0.144.4', '0.180.0']), 'Codex release gate is exact');
   t.assert(JSON.stringify(RELEASE_GATES.gemini.versions) === JSON.stringify(['0.41.2']), 'Gemini release gate is exact');
   t.assert(JSON.stringify(RELEASE_GATES.vscode.versions) === JSON.stringify(['1.128.1']), 'VS Code release gate is exact');
   t.assert(classifySupportedVersion('claude', '2.1.210') === 'release_gated', 'exact gated version allows writes');
   t.assert(classifySupportedVersion('claude', '2.1.209') === 'known_unsupported', 'uncharacterized older Claude release remains inspect-only');
   t.assert(classifySupportedVersion('codex', '0.143.0') === 'known_unsupported', 'older version is known unsupported');
-  t.assert(classifySupportedVersion('codex', '0.145.0') === 'unknown_newer', 'newer version is inspect-only');
+  t.assert(classifySupportedVersion('codex', '0.180.0') === 'release_gated', 'second exact Codex release allows writes');
+  t.assert(classifySupportedVersion('codex', '0.145.0') === 'known_unsupported' && classifySupportedVersion('codex', '0.179.0') === 'known_unsupported', 'versions between two exact gates stay inspect-only');
+  t.assert(classifySupportedVersion('codex', '0.180.1') === 'unknown_newer', 'newer version is inspect-only');
   t.assert(classifySupportedVersion('codex', 'not-a-version') === 'known_unsupported', 'malformed version never widens write support');
 }
 
@@ -3073,7 +3075,7 @@ if (process.platform === 'win32') {
     t.assert([context.launch.command, ...context.launch.args_prefix, context.descriptor.command, ...context.descriptor.args].every(path => bound.has(resolve(path))), 'Codex plan binds launch and descriptor evidence');
     t.assert(bound.has(detection.locations.system_requirements.path), 'Codex plan binds system requirements as read-only evidence');
 
-    const unsupportedContext = codexContext(root, { launch: codexLaunch(root, { version: '0.145.0', writeSupported: false }) });
+    const unsupportedContext = codexContext(root, { launch: codexLaunch(root, { version: '0.181.0', writeSupported: false }) });
     const unsupportedInspection = await adapter.inspect(unsupportedContext, await adapter.detect(unsupportedContext));
     const unsupportedPlan = await adapter.plan(unsupportedContext, unsupportedInspection, unsupportedContext.descriptor);
     t.assert(unsupportedPlan.status === 'UNSUPPORTED_VERSION' && unsupportedPlan.operations.length === 0, 'unknown Codex version cannot plan a write');
@@ -3508,11 +3510,15 @@ for (const representation of ['dotted', 'inline']) {
     t.assert(serialized.includes('args_sha256') && serialized.includes('API_TOKEN'), 'Codex conflict evidence retains hash and environment-key diagnostics');
     t.assert(!runner.calls.some(call => call.args.includes('add')), 'Codex conflict inspection never invokes the dangerous native replacement path');
 
-    const observed = JSON.parse(sample('codex-0.144.4-mcp-observation.json'));
-    t.assert(observed.version === CODEX_NATIVE_MUTATION_CHARACTERIZATION.version, 'Codex native mutation characterization is version-bound');
-    t.assert(observed.same_name_add_exit_code === 0 && observed.same_name_replaced_existing_table, 'Codex same-name add replacement hazard remains locked');
-    t.assert(JSON.stringify(observed.isolated_home_files_after_fresh_add) === JSON.stringify(['config.toml']) && CODEX_NATIVE_MUTATION_CHARACTERIZATION.native_add_existing_allowed === false, 'Codex fresh-add containment permits no existing-table native mutation');
-    t.assert(observed.existing_file_add_preserved_exact_bytes === false && observed.existing_file_add_normalized_crlf === true, 'Codex existing-file add reformatting remains locked as a parser-path guard');
+    t.assert(JSON.stringify(CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions) === JSON.stringify(RELEASE_GATES.codex.versions), 'every gated Codex release has a native mutation characterization');
+    for (const version of CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions) {
+      const observed = JSON.parse(sample(`codex-${version}-mcp-observation.json`));
+      t.assert(observed.version === version, `Codex ${version} native mutation characterization is version-bound`);
+      t.assert(JSON.stringify(observed.isolated_home_directories_outside_temp) === JSON.stringify(CODEX_NATIVE_MUTATION_CHARACTERIZATION.isolated_home_disposable_directories), `Codex ${version} helper directory is declared disposable`);
+      t.assert(observed.same_name_add_exit_code === 0 && observed.same_name_replaced_existing_table, 'Codex same-name add replacement hazard remains locked');
+      t.assert(JSON.stringify(observed.isolated_home_files_after_fresh_add) === JSON.stringify(['config.toml']) && CODEX_NATIVE_MUTATION_CHARACTERIZATION.native_add_existing_allowed === false, 'Codex fresh-add containment permits no existing-table native mutation');
+      t.assert(observed.existing_file_add_preserved_exact_bytes === false && observed.existing_file_add_normalized_crlf === true, 'Codex existing-file add reformatting remains locked as a parser-path guard');
+    }
   } finally {
     cleanup(root);
   }

@@ -10514,7 +10514,7 @@ var NPM_RUNTIME_LIMITS = Object.freeze({
 });
 var RELEASE_GATES = Object.freeze({
   claude: Object.freeze({ versions: frozenVersions(["2.1.210"]) }),
-  codex: Object.freeze({ versions: frozenVersions(["0.144.4"]) }),
+  codex: Object.freeze({ versions: frozenVersions(["0.144.4", "0.180.0"]) }),
   gemini: Object.freeze({ versions: frozenVersions(["0.41.2"]) }),
   vscode: Object.freeze({ versions: frozenVersions(["1.128.1"]) })
 });
@@ -14180,23 +14180,26 @@ function createTransactionStage({ state, fsImpl, windowsNative, localState, cloc
     const cleanup = await detachAndRemoveStageParent(stageParent, stateRoot);
     if (unsafe || cleanup.unsafe) fail5("native stage parent is unsafe", "UNSAFE_WRITABLE_PATH");
   }
-  async function inspectStage(stageRoot, relativePath) {
+  async function inspectStage(stageRoot, relativePath, disposableDirectories) {
     const expectedParts = relativePath.replace(/\\/g, "/").split("/");
     const expected = /* @__PURE__ */ new Set();
     for (let index = 0; index < expectedParts.length; index += 1) {
       expected.add(expectedParts.slice(0, index + 1).join("/"));
     }
     const observed = [];
-    async function visit2(directory, prefix = "") {
+    let entryCount = 0;
+    async function visit2(directory, prefix = "", disposable = false) {
       const names = await fsImpl.readdir(directory);
       for (const name of names.sort()) {
         const relativeName = prefix ? `${prefix}/${name}` : name;
-        observed.push(relativeName);
-        if (observed.length > MAX_STAGE_ENTRIES) fail5("native stage exceeds its entry limit", "UNEXPECTED_STAGED_OUTPUT");
+        entryCount += 1;
+        if (entryCount > MAX_STAGE_ENTRIES) fail5("native stage exceeds its entry limit", "UNEXPECTED_STAGED_OUTPUT");
         const path = join5(directory, name);
         const stat = await fsImpl.lstat(path);
         if (stat.isSymbolicLink()) fail5("native stage contains a linked entry", "UNEXPECTED_STAGED_OUTPUT");
-        if (stat.isDirectory()) await visit2(path, relativeName);
+        const entryDisposable = disposable || prefix === "" && stat.isDirectory() && disposableDirectories.includes(name);
+        if (!entryDisposable) observed.push(relativeName);
+        if (stat.isDirectory()) await visit2(path, relativeName, entryDisposable);
         else if (!stat.isFile() || Number(stat.nlink) !== 1) fail5("native stage contains an unsafe entry", "UNEXPECTED_STAGED_OUTPUT");
       }
     }
@@ -14218,10 +14221,15 @@ function createTransactionStage({ state, fsImpl, windowsNative, localState, cloc
   async function runStagedWrite(path, mutate, {
     seed_bytes: seedBytes = Buffer.alloc(0),
     stage_relative_path: relativePath,
+    disposable_directories: disposableDirectories = [],
     parse: parseResult
   } = {}) {
     if (state.phase !== "applying") fail5("staged writes are available only during apply", "TRANSACTION_NOT_APPLYING");
     if (typeof mutate !== "function" || !safeStageRelativePath(relativePath)) fail5("staged write contract is invalid", "INVALID_EXTERNAL_WRITE");
+    const stageTopLevel = relativePath.replace(/\\/g, "/").split("/")[0].toLowerCase();
+    if (!Array.isArray(disposableDirectories) || disposableDirectories.some((name) => !safeStageRelativePath(name) || /[\\/]/.test(name) || name.toLowerCase() === stageTopLevel)) {
+      fail5("staged write disposable directories are invalid", "INVALID_EXTERNAL_WRITE");
+    }
     if (!Buffer.isBuffer(seedBytes) && !(seedBytes instanceof Uint8Array)) fail5("staged write seed requires bytes", "INVALID_TRANSACTION_BYTES");
     const seed = Buffer.from(seedBytes);
     if (seed.length > MAX_CONFIG_BYTES) fail5("staged write seed exceeds its byte limit", "CONFIG_BYTE_LIMIT");
@@ -14267,7 +14275,7 @@ function createTransactionStage({ state, fsImpl, windowsNative, localState, cloc
       await handle.close();
       handle = null;
       await mutate(stagedPath, Object.freeze({ root: stageRoot, relative_path: relativePath }));
-      await inspectStage(stageRoot, relativePath.replace(/\\/g, "/"));
+      await inspectStage(stageRoot, relativePath.replace(/\\/g, "/"), disposableDirectories);
       const stagedFingerprint = await capture(stagedPath, [stageRoot], true);
       if (!stagedFingerprint.exists || stagedFingerprint.kind !== "file" || stagedFingerprint.link_kind !== "none") {
         fail5("native stage did not produce a safe config file", "UNEXPECTED_STAGED_OUTPUT");
@@ -17790,14 +17798,16 @@ var LEDGER_FAILURES = /* @__PURE__ */ new Set([
 ]);
 var PRIVATE_PROTOCOL_LAUNCH2 = /* @__PURE__ */ new WeakMap();
 var CODEX_NATIVE_MUTATION_CHARACTERIZATION = Object.freeze({
-  version: "0.144.4",
+  versions: Object.freeze(["0.144.4", "0.180.0"]),
   fresh_add_exit_code: 0,
   same_name_add_exit_code: 0,
   same_name_replaces_existing_table: true,
   native_add_existing_allowed: false,
   existing_file_add_preserved_exact_bytes: false,
   existing_file_add_normalized_crlf: true,
-  isolated_home_files_after_fresh_add: Object.freeze(["config.toml"])
+  isolated_home_files_after_fresh_add: Object.freeze(["config.toml"]),
+  // Codex keeps command helpers here. It skips them when CODEX_HOME is under the system temp directory.
+  isolated_home_disposable_directories: Object.freeze(["tmp"])
 });
 var CodexAdapterError = class extends Error {
   constructor(message, code = "CODEX_ADAPTER_FAILED", details = {}) {
@@ -18537,7 +18547,7 @@ function createCodexAdapter({
     return Object.freeze({ writable_paths: writable, read_only_paths: [...readOnly.values()] });
   }
   async function runNativeAdd(context, operation, stagedHome) {
-    if (context.launch.version !== CODEX_NATIVE_MUTATION_CHARACTERIZATION.version || operation.external_write !== true) {
+    if (!CODEX_NATIVE_MUTATION_CHARACTERIZATION.versions.includes(context.launch.version) || operation.external_write !== true) {
       fail10("Codex native add is outside its release-gated contract", "UNSUPPORTED_NATIVE_MUTATION");
     }
     if (!absolutePath3(stagedHome) || pathIdentity3(stagedHome) === pathIdentity3(operation.allowed_root)) {
@@ -18597,6 +18607,7 @@ function createCodexAdapter({
         }, {
           seed_bytes: current.bytes,
           stage_relative_path: "config.toml",
+          disposable_directories: CODEX_NATIVE_MUTATION_CHARACTERIZATION.isolated_home_disposable_directories,
           parse: (bytes) => parseTomlDocument(bytes, { pathLabel: "Codex native-created user config" })
         });
         const after = await readCurrentDocument2(fsImpl, operation.path, "Codex native-created user config");

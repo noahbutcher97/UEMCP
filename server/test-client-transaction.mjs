@@ -229,10 +229,12 @@ function fakeAdapter(id, behavior = {}) {
           await context.transaction.runStagedWrite(target, async (path, stage) => {
             if (behavior.externalMutate) return behavior.externalMutate(path, operation, stage);
             await asyncFs.writeFile(path, Buffer.from(operation.desired_text));
+            if (behavior.disposableStageOutput) await behavior.disposableStageOutput(stage.root);
             if (behavior.extraStageFile) await asyncFs.writeFile(join(stage.root, 'unexpected.json'), Buffer.from('{}\n'));
           }, {
             seed_bytes: seed,
             stage_relative_path: 'config.json',
+            disposable_directories: behavior.disposableDirectories,
             parse,
           });
         } else {
@@ -2255,6 +2257,53 @@ function adoptionOperation(target, currentEntry, overrides = {}) {
     t.assert(await asyncFs.stat(path).then(() => false, error => error.code === 'ENOENT'), 'unexpected staged output never reaches provider config');
   } finally {
     cleanupTransactionRoot(root);
+  }
+}
+
+// A declared scratch directory is discarded with the stage. Nothing else is tolerated because of it.
+{
+  const helper = (...parts) => async stageRoot => {
+    const path = join(stageRoot, ...parts);
+    await asyncFs.mkdir(join(path, '..'), { recursive: true });
+    await asyncFs.writeFile(path, 'helper');
+  };
+  const link = async stageRoot => {
+    await asyncFs.mkdir(join(stageRoot, 'tmp'));
+    await asyncFs.mkdir(join(stageRoot, '..', '..', 'link-target'), { recursive: true });
+    await asyncFs.symlink(join(stageRoot, '..', '..', 'link-target'), join(stageRoot, 'tmp', 'link'), 'junction');
+  };
+  for (const scenario of [
+    { label: 'declared scratch output', directories: ['tmp'], output: helper('tmp', 'arg0', 'helper'), code: null },
+    { label: 'undeclared scratch output', directories: undefined, output: helper('tmp', 'arg0', 'helper'), code: 'UNEXPECTED_STAGED_OUTPUT' },
+    { label: 'output beside the declared directory', directories: ['tmp'], output: helper('other', 'helper'), code: 'UNEXPECTED_STAGED_OUTPUT' },
+    { label: 'a file named like the declared directory', directories: ['tmp'], output: helper('tmp'), code: 'UNEXPECTED_STAGED_OUTPUT' },
+    { label: 'a link inside the declared directory', directories: ['tmp'], output: link, code: 'UNEXPECTED_STAGED_OUTPUT' },
+    { label: 'a declaration that covers the config', directories: ['config.json'], output: async () => {}, code: 'INVALID_EXTERNAL_WRITE' },
+    { label: 'a declaration with a nested path', directories: ['tmp/arg0'], output: async () => {}, code: 'INVALID_EXTERNAL_WRITE' },
+  ]) {
+    const root = makeTransactionRoot();
+    try {
+      const home = join(root, 'client-home');
+      mkdirSync(home, { recursive: true });
+      const windowsNative = virtualWindowsMetadata();
+      const localState = createTestLocalState(root);
+      const path = join(home, 'config.json');
+      const operation = await transactionOperation('codex', path, home, windowsNative, { external_write: true });
+      const ownershipFingerprint = await captureClientPathFingerprint(localState.paths().ownership, {
+        allowedRoots: [localState.paths().state], fsImpl: asyncFs, windowsNative,
+      });
+      const adapter = fakeAdapter('codex', { disposableStageOutput: scenario.output, disposableDirectories: scenario.directories });
+      const transaction = createClientTransaction({ localState, fsImpl: asyncFs, windowsNative });
+      await transaction.snapshot({ planDigest: PLAN_DIGEST, adapters: [adapter], operations: [operation], context: {}, ownershipFingerprint });
+      const result = await transaction.apply({ planDigest: PLAN_DIGEST, adapters: [adapter], operations: [operation], context: {} });
+      const written = await asyncFs.stat(path).then(() => true, () => false);
+      const expected = scenario.code === null
+        ? result.status !== 'ROLLED_BACK' && written && JSON.stringify(await asyncFs.readdir(home)) === JSON.stringify(['config.json'])
+        : result.status === 'ROLLED_BACK' && result.clients[0].error_code === scenario.code && !written;
+      t.assert(expected, `${scenario.label} ${scenario.code === null ? 'is discarded and only the config is applied' : `is rejected with ${scenario.code}`}`, `${result.status} ${result.clients[0].error_code}`);
+    } finally {
+      cleanupTransactionRoot(root);
+    }
   }
 }
 

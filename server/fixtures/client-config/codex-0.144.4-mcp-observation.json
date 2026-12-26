@@ -8,6 +8,9 @@
   "isolated_home_files_after_fresh_add": [
     "config.toml"
   ],
+  "isolated_home_directories_outside_temp": [
+    "tmp"
+  ],
   "list_json_includes": [
     "name",
     "enabled",

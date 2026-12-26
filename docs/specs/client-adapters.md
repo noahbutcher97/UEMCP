@@ -10,7 +10,7 @@ them, even when they are explicitly included.
 | Client | Write gate | Writable target | Read-only precedence evidence | Native verification |
 | --- | --- | --- | --- | --- |
 | Claude Code | `2.1.210` | Private user state under `CLAUDE_CONFIG_DIR` or the default home | managed, local, project, user, plugin plus approval/settings policy | `mcp list`, `mcp get uemcp` |
-| Codex CLI | `0.144.4` | User `config.toml` under `CODEX_HOME` or the default home | trusted project layers, user config, system requirements | `mcp list --json`, `mcp get uemcp --json` |
+| Codex CLI | `0.144.4`, `0.180.0` | User `config.toml` under `CODEX_HOME` or the default home | trusted project layers, user config, system requirements | `mcp list --json`, `mcp get uemcp --json` |
 | Gemini CLI | `0.41.2` | User `settings.json` under the effective Gemini home | system defaults, user, trusted project, system override, extensions, enablement policy | `mcp list` |
 | VS Code | `1.128.1` | Default or selected existing profile `mcp.json` | workspace, selected/default user resource, other profiles and profile metadata | no native registration mutation or status query |
 
@@ -170,7 +170,10 @@ Codex workspace trust is derived from the exact project entry in the user's
 workspaces; the deepest active layer wins over user configuration. The host
 CLI's MCP registry is shared state, while desktop activation is not proven by
 the CLI. A fresh absent user file may use release-gated `mcp add` only against
-transaction-owned staging, followed by exact-byte replacement. Existing files
+transaction-owned staging, followed by exact-byte replacement. Codex also leaves
+a `tmp` helper directory there, unless its home is under the system temp
+directory. The adapter declares it disposable, so it is checked for links and
+discarded with the stage; any other extra output is refused. Existing files
 use parser-backed targeted edits. Other native mutation is disabled.
 
 Gemini workspace trust is derived from its effective folder-trust setting,
@@ -251,8 +254,8 @@ support never substitutes for a detected supported client.
 2. Run the adapter and central transaction suites with hostile paths, links,
    malformed input, exact-byte rollback, and secret-redaction cases.
 3. Run the opt-in installed contract against isolated provider homes. Prove
-   plan/apply/no-op behavior and unchanged hashes for every real default config,
-   profile, extension-state, and enablement path.
+   plan/apply/no-op behavior and an unchanged guard digest for every real
+   default config, profile, extension-state, and enablement path.
 4. Update `RELEASE_GATES` only after that evidence passes. Never use a range,
    nearest-version assumption, or automatic newer-version widening.
 5. Rebuild the deployment bundle, run lint and the complete default rotation,
@@ -266,3 +269,10 @@ requires plan/apply/no-op behavior, and hashes real default client config,
 profile, extension, and enablement paths before and after every provider.
 Installed versions outside the table report an explicit inspect-only skip and
 must emit no write operation.
+
+Most paths are hashed whole. Claude Code's `.claude.json` is not, because every
+open Claude session writes its own counters there, such as `pluginUsage`. Its
+digest covers MCP servers, resource selections and approvals for the user and
+each project, plus any mention of the isolated test root. An unparseable file is
+hashed whole. The run names other top-level sections that changed, without their
+values. A quiet host is therefore not required.
