@@ -251,8 +251,8 @@ support never substitutes for a detected supported client.
 2. Run the adapter and central transaction suites with hostile paths, links,
    malformed input, exact-byte rollback, and secret-redaction cases.
 3. Run the opt-in installed contract against isolated provider homes. Prove
-   plan/apply/no-op behavior and unchanged hashes for every real default config,
-   profile, extension-state, and enablement path.
+   plan/apply/no-op behavior and an unchanged guard digest for every real
+   default config, profile, extension-state, and enablement path.
 4. Update `RELEASE_GATES` only after that evidence passes. Never use a range,
    nearest-version assumption, or automatic newer-version widening.
 5. Rebuild the deployment bundle, run lint and the complete default rotation,
@@ -266,3 +266,10 @@ requires plan/apply/no-op behavior, and hashes real default client config,
 profile, extension, and enablement paths before and after every provider.
 Installed versions outside the table report an explicit inspect-only skip and
 must emit no write operation.
+
+Most paths are hashed whole. Claude Code's `.claude.json` is not, because every
+open Claude session writes its own counters there, such as `pluginUsage`. Its
+digest covers MCP servers, resource selections and approvals for the user and
+each project, plus any mention of the isolated test root. An unparseable file is
+hashed whole. The run names other top-level sections that changed, without their
+values. A quiet host is therefore not required.

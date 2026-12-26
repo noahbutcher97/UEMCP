@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -44,6 +44,7 @@ import { createLocalState } from './deployment/local-state.mjs';
 import { createPlanDocument } from './deployment/plan-document.mjs';
 import { createProcessRunner } from './deployment/process-runner.mjs';
 import { parseTomlDocument, patchTomlTable } from './deployment/toml-config.mjs';
+import { changedClaudeSections, readClaudeUserStateGuard } from './claude-user-state-guard.mjs';
 import { TestRunner } from './test-helpers.mjs';
 
 const enabled = process.env.UEMCP_INSTALLED_CLIENT_CONTRACT === '1';
@@ -120,7 +121,7 @@ function realGuardPaths() {
   const appData = process.env.APPDATA;
   const trustedFolders = process.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH || join(home, '.gemini', 'trustedFolders.json');
   return [
-    join(home, '.claude.json'),
+    { path: join(home, '.claude.json'), kind: 'claude_user_state' },
     join(home, '.claude', 'settings.json'),
     join(home, '.claude', 'settings.local.json'),
     join(home, '.claude', 'plugins', 'installed_plugins.json'),
@@ -139,7 +140,13 @@ function realGuardPaths() {
     : Object.freeze({ ...row, path: resolve(row.path) }));
 }
 
-async function guardSnapshot(paths) {
+async function guardDigest(row, isolationMarker) {
+  if (row.kind === 'claude_user_state') return (await readClaudeUserStateGuard(row.path, isolationMarker)).digest;
+  if (row.kind === 'gemini_extension_state') return geminiExtensionStateDigest(row.path);
+  return pathDigest(row.path);
+}
+
+async function guardSnapshot(paths, isolationMarker) {
   const started = Date.now();
   let timeoutTimer;
   let rows;
@@ -147,7 +154,7 @@ async function guardSnapshot(paths) {
     rows = await Promise.race([
       Promise.all(paths.map(async row => [
         row.path,
-        row.kind === 'gemini_extension_state' ? await geminiExtensionStateDigest(row.path) : await pathDigest(row.path),
+        await guardDigest(row, isolationMarker),
       ])),
       new Promise((resolvePromise, rejectPromise) => {
         timeoutTimer = setTimeout(() => rejectPromise(new Error('real config hash guard exceeded 20 seconds')), 20_000);
@@ -378,7 +385,9 @@ if (!worker) {
   });
 
   const guards = realGuardPaths();
-  const suiteBefore = await guardSnapshot(guards);
+  const claudeState = guards.find(row => row.kind === 'claude_user_state');
+  const claudeBefore = await readClaudeUserStateGuard(claudeState.path, basename(root));
+  const suiteBefore = await guardSnapshot(guards, basename(root));
   try {
     const discovered = await discoverClients({
       env: isolated.env,
@@ -407,7 +416,7 @@ if (!worker) {
     });
 
     for (const clientId of CLIENT_IDS) {
-      const before = await guardSnapshot(guards);
+      const before = await guardSnapshot(guards, basename(root));
       const row = discovered.find(candidate => candidate.client_id === clientId);
       console.log(`  installed-contract ${clientId}: version=${row.version ?? 'not-installed'} compatibility=${row.compatibility}`);
       const context = contextFor(root, isolated, clientId);
@@ -611,13 +620,16 @@ if (!worker) {
         const plan = await createApprovedPlan(domain, context);
         t.assert(plan.clients.find(client => client.adapter === clientId).write_supported, `${clientId} exact release remains writable inside its isolated root`);
       }
-      const after = await guardSnapshot(guards);
+      const after = await guardSnapshot(guards, basename(root));
       const changed = changedSnapshotLabels(before, after);
-      t.assert(sameSnapshot(before, after), `${clientId} leaves every real default config hash unchanged${changed.length > 0 ? `: ${changed.join(', ')}` : ''}`);
+      t.assert(sameSnapshot(before, after), `${clientId} leaves every real default config guard unchanged${changed.length > 0 ? `: ${changed.join(', ')}` : ''}`);
     }
-    const suiteAfter = await guardSnapshot(guards);
+    const suiteAfter = await guardSnapshot(guards, basename(root));
+    const liveSections = changedClaudeSections(claudeBefore, await readClaudeUserStateGuard(claudeState.path, basename(root)));
+    // Open Claude sessions write their own sections. They are named here, and only MCP registration is asserted.
+    if (liveSections.length > 0) console.log(`  installed-contract note: ${guardPathLabel(claudeState.path)} sections changed during the run: ${liveSections.join(', ')}`);
     const changed = changedSnapshotLabels(suiteBefore, suiteAfter);
-    t.assert(sameSnapshot(suiteBefore, suiteAfter), `installed suite leaves all real config/profile/extension hashes unchanged${changed.length > 0 ? `: ${changed.join(', ')}` : ''}`);
+    t.assert(sameSnapshot(suiteBefore, suiteAfter), `installed suite leaves all real config/profile/extension guards unchanged${changed.length > 0 ? `: ${changed.join(', ')}` : ''}`);
   } finally {
     safeCleanup(root);
   }
