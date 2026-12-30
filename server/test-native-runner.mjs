@@ -95,6 +95,24 @@ t.assert(extras.args.filter(a => a.toLowerCase().startsWith('-execcmds=')).lengt
 t.assert(extras.args[1] === '-ExecCmds=Automation RunTests UEMCP,Automation Quit', 'the extra -ExecCmds= replaces the standard one in its position');
 t.assert(extras.args.slice(-2).join(' ') === '-ddc=InstalledNoZenLocalFallback -NoSourceControl', 'non-matching extras append after the standard flags, in order');
 t.assert(applyExtraArgs(['D:/P/P.uproject', '-a=1'], ['-A=2']).join(' ') === 'D:/P/P.uproject -A=2', 'prefix matching is case-insensitive and never touches the uproject argument');
+t.assert(parseRunnerArgs([]).outputLimitBytes === null, 'omitted output limit leaves runner defaults intact');
+t.assert(parseRunnerArgs(['--output-limit-bytes', '123']).outputLimitBytes === 123, 'positive byte limit parses');
+for (const value of [undefined, '--dry-run', '0', '-5', '1.5', 'abc', '9007199254740993', '1e3', ' 5']) {
+  let error;
+  try { parseRunnerArgs(value === undefined ? ['--output-limit-bytes'] : ['--output-limit-bytes', value]); }
+  catch (e) { error = e; }
+  t.assert(error?.message.includes('--output-limit-bytes'), `reject invalid byte limit ${value}`);
+}
+{
+  const log = console.log;
+  let usage;
+  try {
+    console.log = line => { usage = line; };
+    await main(['--help']);
+  } finally { console.log = log; }
+  t.assert(usage.includes('[--output-limit-bytes <n>]'), 'help documents the output limit');
+}
+
 const parsedExtras = parseRunnerArgs(['--extra-arg', '-NoSourceControl', '--extra-arg', '-ddc=X']);
 t.assert(parsedExtras.extraArgs.length === 2 && parsedExtras.extraArgs[0] === '-NoSourceControl' && parsedExtras.extraArgs[1] === '-ddc=X', '--extra-arg is repeatable and order-preserving');
 t.assert(parseRunnerArgs([]).extraArgs.length === 0, 'no --extra-arg yields an empty list');
@@ -364,6 +382,36 @@ try {
   rmSync(preexistingPath);
   let portConflictLaunched = false;
   const profileArgs = label => [...argv, '--report-dir', join(fakeHost, label), '--test-profile', 'native-smoke'];
+  for (const limit of [null, 12345]) {
+    const label = 'limit-' + limit;
+    const captureDir = join(fakeHost, label + '-failure');
+    const params = [...profileArgs(label), '--failure-evidence-dir', captureDir];
+    if (limit !== null) params.push('--output-limit-bytes', String(limit));
+    const errors = [];
+    const originalError = console.error;
+    let options, exit;
+    try {
+      console.error = message => errors.push(message);
+      exit = await main(params, {
+        listEditors: () => [],
+        portAvailable: async () => true,
+        runner: { run: async (_file, _args, opts) => {
+          options = opts;
+          return { status: 'output_limit', exitCode: null, stdout: '', stderr: 'too much output' };
+        } },
+      });
+    } finally { console.error = originalError; }
+    t.assert(limit === null ? !Object.hasOwn(options, 'outputLimitBytes') : options.outputLimitBytes === limit,
+      `runner receives only explicit output limits (${label})`);
+    const receipt = JSON.parse(readFileSync(join(fakeHost, label, 'execution-evidence.json')));
+    const failure = JSON.parse(readFileSync(join(captureDir, 'failure.json')));
+    t.assert(exit === 1 && errors.some(line => line.startsWith('[ERROR] output_limit:') &&
+      line.includes(String(limit ?? 8388608)) && line.includes('--output-limit-bytes')) &&
+      !errors.join(' ').includes('REPORT_MISSING'), `output limit takes precedence over missing report (${label})`);
+    t.assert(receipt.exitCode === 1 && receipt.editor.status === 'output_limit' &&
+      receipt.problems.includes('editor output limit exceeded') && failure.process.status === 'output_limit',
+      `both receipts preserve output limit failure (${label})`);
+  }
   const failedProfile = join(fakeHost, 'assertion-failed');
   const assertionDir = join(fakeHost, 'assertion-evidence');
   const assertionArgs = [...profileArgs('assertion-failed'), '--failure-evidence-dir', assertionDir];

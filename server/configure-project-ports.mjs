@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { randomInt, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import net from 'node:net';
@@ -45,7 +46,43 @@ function atomicWrite(path, bytes) {
   try { renameSync(tmp, path); } catch (error) { unlinkSync(tmp); throw error; }
 }
 
-export async function configureProjectPorts({ uprojectPath, targetsPath, tcpPort, httpPort }, { register = registerProjectTargetProfile } = {}) {
+export const AUTO_PORT_MIN = 41000;
+export const AUTO_PORT_MAX = 46999;
+
+function runNetsh(args) {
+  return execFileSync('netsh.exe', args, { encoding: 'utf8', timeout: 1500, windowsHide: true });
+}
+
+function windowsRanges(netsh) {
+  const ranges = [];
+  for (const family of ['ipv4', 'ipv6']) {
+    const show = (...args) => {
+      try {
+        return netsh(['int', family, 'show', ...args]);
+      } catch {
+        return '';
+      }
+    };
+    // Read the start and count in order so localized labels work too.
+    const values = [...show('dynamicport', 'tcp').matchAll(/:\s*(\d+)[ \t]*$/gm)];
+    if (values.length === 2) {
+      const start = Number(values[0][1]);
+      ranges.push([start, start + Number(values[1][1]) - 1]);
+    }
+    const excluded = show('excludedportrange', 'protocol=tcp');
+    for (const line of excluded.split(/\r?\n/)) {
+      const row = line.trim().match(/^(\d+)\s+(\d+)\s*\*?$/);
+      if (row) ranges.push([Number(row[1]), Number(row[2])]);
+    }
+  }
+  return ranges;
+}
+
+export async function configureProjectPorts({ uprojectPath, targetsPath, tcpPort, httpPort }, {
+  register = registerProjectTargetProfile,
+  netsh = process.platform === 'win32' ? runNetsh : null,
+  randomOffset = randomInt,
+} = {}) {
   if (!targetsPath) throw new Error('Explicit target registry required');
   const explicit = tcpPort !== undefined || httpPort !== undefined;
   if (explicit && (!validPort(tcpPort) || !validPort(httpPort) || tcpPort === httpPort)) throw new Error('Invalid explicit transport port pair');
@@ -77,15 +114,30 @@ export async function configureProjectPorts({ uprojectPath, targetsPath, tcpPort
     let ports = explicit ? { tcpPortCustom: tcpPort, rcPort: httpPort } : retain ? previous.ports : null;
     const reserve = async requested => {
       const server = net.createServer();
-      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(requested ?? 0, '127.0.0.1', resolve); });
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen({ port: requested, host: '127.0.0.1', exclusive: true }, resolve);
+      });
       reserved.push(server);
       return server.address().port;
     };
     if (explicit && Object.values(ports).some(port => assigned.has(port))) throw new Error('Explicit transport port is already assigned to another project');
     if (!ports) {
+      const ranges = netsh ? windowsRanges(netsh) : [];
+      const size = AUTO_PORT_MAX - AUTO_PORT_MIN + 1;
+      let offset = randomOffset(size);
       const choose = async () => {
-        for (let i = 0; i < 100; i++) { const port = await reserve(); if (!claimed.has(port)) { claimed.add(port); return port; } }
-        throw new Error('No unassigned transport port available');
+        for (let i = 0; i < size; i++) {
+          const port = AUTO_PORT_MIN + offset;
+          offset = (offset + 1) % size;
+          if (claimed.has(port) || ranges.some(([start, end]) => port >= start && port <= end)) continue;
+          try {
+            return await reserve(port);
+          } catch (error) {
+            if (error.code !== 'EADDRINUSE' && error.code !== 'EACCES') throw error;
+          }
+        }
+        throw new Error(`No unassigned transport port available in ${AUTO_PORT_MIN}-${AUTO_PORT_MAX}`);
       };
       ports = { tcpPortCustom: await choose(), rcPort: await choose() };
     } else if (explicit && (!complete || ports.tcpPortCustom !== previous.ports.tcpPortCustom || ports.rcPort !== previous.ports.rcPort)) {
