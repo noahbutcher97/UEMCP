@@ -2,12 +2,15 @@
 
 #include "MCPServerRunnable.h"
 
+#include "CoreGlobals.h"
 #include "Dom/JsonObject.h"
+#include "HAL/CriticalSection.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/RunnableThread.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/Event.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/ScopeLock.h"
 #include "MCPThreadMarshal.h"
 #include "Logging.h"
 #include "MCPCommandRegistry.h"
@@ -20,6 +23,18 @@ namespace
 {
 constexpr int32 SocketBufferSize = 65536;
 constexpr double ResponseSendTimeoutSec = 10.0;
+
+constexpr double ShutdownSendTimeoutSec = 0.25;
+
+void DestroyClientSocket(FSocket*& Client)
+{
+	if (!Client) return;
+	if (ISocketSubsystem* Subsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
+	{
+		Subsystem->DestroySocket(Client);
+	}
+	Client = nullptr;
+}
 
 const TCHAR* FramingName(UEMCP::Transport::EMCPFramingMode Framing)
 {
@@ -87,10 +102,18 @@ bool SendAll(FSocket* ClientSocket, const TArray<uint8>& Bytes, double TimeoutSe
 	}
 
 	int32 TotalSent = 0;
-	while (TotalSent < Bytes.Num()
-		&& (FPlatformTime::Seconds() - StartTime) < TimeoutSec)
+	double Deadline = StartTime + TimeoutSec;
+	bool bDraining = false;
+	while (TotalSent < Bytes.Num())
 	{
-		if (!Running) return false;
+		const double Now = FPlatformTime::Seconds();
+		// Stop can race a partial write. Keep the cursor and shorten the deadline once.
+		if (!bDraining && !Running)
+		{
+			bDraining = true;
+			Deadline = FMath::Min(Deadline, Now + ShutdownSendTimeoutSec);
+		}
+		if (Now >= Deadline) break;
 		int32 BytesSent = 0;
 		const int32 Remaining = Bytes.Num() - TotalSent;
 		const bool bSent = ClientSocket->Send(
@@ -130,7 +153,7 @@ bool SendAll(FSocket* ClientSocket, const TArray<uint8>& Bytes, double TimeoutSe
 
 		ClientSocket->Wait(
 			ESocketWaitConditions::WaitForWrite,
-			FTimespan::FromMilliseconds(50));
+			FTimespan::FromSeconds(FMath::Min(0.05, Deadline - Now)));
 	}
 
 	if (TotalSent < Bytes.Num())
@@ -193,8 +216,8 @@ struct FMCPServerRunnable::FDispatchWorker : FRunnable
 					FScopeLock Lock(&Mutex);
 					Active.Reset();
 				}
-				if (Server.bRunning) Server.SendResponse(Request.Client, Response);
-				ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Request.Client);
+				Server.SendResponse(Request.Client, Response);
+				DestroyClientSocket(Request.Client);
 			}
 		}
 	}
@@ -215,7 +238,7 @@ TSharedPtr<FJsonObject> FMCPServerRunnable::Liveness() const
 	Result->SetStringField(TEXT("server"), TEXT("uemcp"));
 	Result->SetNumberField(TEXT("port"), TcpPort);
 	Result->SetNumberField(TEXT("process_id"), ProcessId);
-	Result->SetBoolField(TEXT("game_thread_stopped"), UEMCP::AreGameThreadCallsStopped());
+	Result->SetBoolField(TEXT("game_thread_stopped"), UEMCP::AreGameThreadCallsStopped() || IsEngineExitRequested());
 	Result->SetNumberField(TEXT("uptime_ms"), (FPlatformTime::Seconds() - StartedAt) * 1000.0);
 
 	{
@@ -296,9 +319,9 @@ uint32 FMCPServerRunnable::Run()
 	Stop();
 	DispatchThread->WaitForCompletion();
 	DispatchThread.Reset();
-	for (const auto& Request : Worker->Pending)
+	for (auto& Request : Worker->Pending)
 	{
-		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Request.Client);
+		DestroyClientSocket(Request.Client);
 	}
 	Worker->Pending.Reset();
 	UEMCP_LOG("server thread stopping");
@@ -326,7 +349,7 @@ void FMCPServerRunnable::ServeOneConnection(FSocket* ClientSocket, double Accept
 
 	ON_SCOPE_EXIT
 	{
-		if (ClientSocket) ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(ClientSocket);
+		DestroyClientSocket(ClientSocket);
 	};
 
 	ClientSocket->SetNoDelay(true);

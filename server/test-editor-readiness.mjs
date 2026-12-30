@@ -143,6 +143,18 @@ const t = new TestRunner('editor readiness');
   t.assert(res.phase === 'transport_ready', `names the intermediate phase (got ${res.phase})`);
 }
 
+{
+  const liveness = { classification: 'alive_editor_closing' };
+  const probe = createEditorProbe({
+    tcpFn: async () => {
+      throw Object.assign(new Error('Listener answered, editor closing.'), { code: 'RESPONSE_TIMEOUT', liveness });
+    },
+    port: 55558,
+  });
+  const res = await probe();
+  t.assert(res.error?.liveness?.classification === liveness.classification, 'readiness retains the timeout diagnosis');
+}
+
 // Nothing listening at all is the ordinary pre-init case.
 {
   const probe = createEditorProbe({ tcpFn: async () => { const e = new Error('refused'); e.code = 'ECONNREFUSED'; throw e; }, port: 55558 });

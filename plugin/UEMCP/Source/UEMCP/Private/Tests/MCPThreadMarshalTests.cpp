@@ -112,6 +112,7 @@ bool FUEMCPListenerLivenessTest::RunTest(const FString& Parameters)
 
 	struct FObservation
 	{
+		FSocket* Ping = nullptr;
 		bool bBlocked = false;
 		TSharedPtr<FJsonObject> Reply;
 		double Elapsed = 0.0;
@@ -140,7 +141,7 @@ bool FUEMCPListenerLivenessTest::RunTest(const FString& Parameters)
 		FObservation Observation;
 		FSocket* Ping = Send(TEXT("ping"));
 		if (!Ping) return Observation;
-		ON_SCOPE_EXIT { Sockets->DestroySocket(Ping); };
+		Observation.Ping = Ping; // Transfer to the test for readback after the worker joins.
 		const double Start = FPlatformTime::Seconds();
 		while (FPlatformTime::Seconds() - Start < 2.0)
 		{
@@ -177,6 +178,18 @@ bool FUEMCPListenerLivenessTest::RunTest(const FString& Parameters)
 	UEMCP::SetGameThreadCallsStopped(false);
 	TestTrue(TEXT("Prompt stop with dispatch waiting"), FPlatformTime::Seconds() - StopStart < 2.0);
 	TestTrue(TEXT("Ping still waiting"), Observation.bBlocked);
+	if (TestNotNull(TEXT("Pending ping socket"), Observation.Ping))
+	{
+		using namespace UEMCP::Transport;
+		const auto Closing = ReadOneRequest(Observation.Ping, FPlatformTime::Seconds(), [] { return true; });
+		Sockets->DestroySocket(Observation.Ping);
+		if (TestTrue(TEXT("Pending ping received a complete frame before EOF"),
+			Closing.Outcome == EMCPRequestReadOutcome::Complete && Closing.Framing == EMCPFramingMode::Framed))
+		{
+			TestEqual(TEXT("Shutdown error envelope"), Closing.Object->GetStringField(TEXT("status")), FString(TEXT("error")));
+			TestEqual(TEXT("Shutdown wire code"), Closing.Object->GetStringField(TEXT("code")), FString(TEXT("EDITOR_CLOSING")));
+		}
+	}
 	TestTrue(TEXT("Framed probe within two seconds"), Observation.Elapsed < 2.0);
 	if (TestTrue(TEXT("Received probe response"), Observation.Reply.IsValid()))
 	{

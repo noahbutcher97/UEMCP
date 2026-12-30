@@ -12,7 +12,7 @@ const success = fields => ({
   status: 'success',
   result: { alive: true, game_thread_stopped: false, game_thread_busy: false, ...fields },
 });
-const busy = { in_flight_command: 'ping', in_flight_ms: 42, queued_commands: 2 };
+const busy = { in_flight_command: 'ping', in_flight_ms: 41.75, queued_commands: 2 };
 const legacy = { status: 'error', code: 'UNKNOWN_COMMAND', error: 'unknown command: liveness' };
 
 for (const [classification, reply, expected] of [
@@ -91,7 +91,10 @@ for (const reply of [success({ game_thread_busy: true, ...busy }), legacy, null]
       assert.equal(error.code, 'RESPONSE_TIMEOUT');
       assert.equal(error.details.connected, true);
       if (reply === legacy) assert.equal(error.liveness.classification, 'unsupported_plugin');
-      else if (reply) assert.deepEqual(error.liveness, { classification: 'alive_game_thread_busy', ...busy });
+      else if (reply) {
+        assert.deepEqual(error.liveness, { classification: 'alive_game_thread_busy', ...busy });
+        assert.match(error.message, /ping, 42 ms,/);
+      }
       else assert.deepEqual(error.liveness, { classification: 'unresponsive', error_code: 'RESPONSE_TIMEOUT' });
       return true;
     });
