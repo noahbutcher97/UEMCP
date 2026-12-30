@@ -3,6 +3,8 @@
 #include "Animation/AnimMontage.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "BoolColumn.h"
+#include "EnumColumn.h"
+#include "FloatRangeColumn.h"
 #include "Chooser.h"
 #include "NameColumn.h"
 #include "ObjectChooser_Asset.h"
@@ -200,6 +202,83 @@ bool UChooserFixtureLibrary::CreateChooserFixture()
 	return TableDraft.Save();
 #else
 	return false;
+#endif
+}
+
+bool UChooserFixtureLibrary::CreateFilterChooserFixture()
+{
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	if (!IsOwnedChooserHost()) return false;
+	// Reuse the saved montages authored by CreateChooserFixture.
+	TArray<UObject*> Targets;
+	for (const TCHAR* Name : ResultNames)
+	{
+		UAnimMontage* Asset = LoadObject<UAnimMontage>(nullptr, *(FixturePackageName(Name) + TEXT(".") + Name));
+		if (!IsChooserFixtureObject(Asset)) return false;
+		Targets.Add(Asset);
+	}
+	FFixtureAssetDraft Draft;
+	UChooserTable* Table = Draft.Create<UChooserTable>(TEXT("CT_Filters"));
+	if (!Table) return false;
+	Table->OutputObjectType = UAnimMontage::StaticClass();
+	auto& ContextType = Table->ContextData.AddDefaulted_GetRef().InitializeAs<FContextObjectTypeStruct>();
+	ContextType.Struct = FUEMCPChooserInput::StaticStruct();
+	UChooserTable* Child = NewObject<UChooserTable>(Table, TEXT("Quiet Branch"), RF_Transactional);
+	Child->RootChooser = Table;
+	Table->AddNestedObject(Child);
+	if (!SetChooserFixtureTableResults(Child, { Targets[0] }, nullptr)) return false;
+
+	auto& Modes = Table->ColumnsStructs.AddDefaulted_GetRef().InitializeAs<FEnumColumn>();
+	auto& Binding = Modes.InputValue.InitializeAs<FEnumContextProperty>().Binding;
+	Binding.PropertyBindingChain.Add(GET_MEMBER_NAME_CHECKED(FUEMCPChooserInput, Mode));
+	Binding.Enum = StaticEnum<EUEMCPFilterMode>();
+	Modes.RowValues.SetNum(3);
+	// Each row is reachable. With the first mode, the one-sided row wins
+	// before the wrapped row if both match.
+	Modes.RowValues[0].ValueName = Binding.Enum->GetNameByValue(0);
+	Modes.RowValues[1].ValueName = Modes.RowValues[0].ValueName;
+	Modes.RowValues[1].Comparison = EEnumColumnCellValueComparison::MatchNotEqual;
+	Modes.RowValues[2].ValueName = Binding.Enum->GetNameByValue(1);
+	Modes.RowValues[2].Value = 1;
+	Modes.RowValues[2].Comparison = EEnumColumnCellValueComparison::MatchAny;
+
+	auto& Ranges = Table->ColumnsStructs.AddDefaulted_GetRef().InitializeAs<FFloatRangeColumn>();
+	auto& AngleBinding = Ranges.InputValue.InitializeAs<FFloatContextProperty>().Binding;
+	AngleBinding.PropertyBindingChain.Add(GET_MEMBER_NAME_CHECKED(FUEMCPChooserInput, Angle));
+	Ranges.bWrapInput = true;
+	Ranges.RowValues.SetNum(3);
+	Ranges.RowValues[0].bNoMin = true;
+	Ranges.RowValues[0].Max = -30;
+	Ranges.RowValues[1].Min = -30;
+	Ranges.RowValues[1].Max = 30;
+	Ranges.RowValues[2].Min = 135;
+	Ranges.RowValues[2].Max = -135;
+	return SetChooserFixtureTableResults(Table, { Child, Targets[1], Targets[2] }, Targets[3]) && Draft.Save();
+#else
+	return false;
+#endif
+}
+
+FString UChooserFixtureLibrary::EvaluateFilterChooserFixture(EUEMCPFilterMode Mode, float Angle)
+{
+#if WITH_EDITOR && ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	if (!IsOwnedChooserHost()) return {};
+	UChooserTable* Table = LoadObject<UChooserTable>(nullptr, TEXT("/Game/ChooserFixture/CT_Filters.CT_Filters"));
+	if (!Table) return {};
+	FUEMCPChooserInput Input;
+	Input.Mode = Mode;
+	Input.Angle = Angle;
+	FChooserEvaluationContext Context;
+	Context.AddStructParam(Input);
+	FString Result;
+	UChooserTable::EvaluateChooser(Context, Table, FObjectChooserBase::FObjectChooserIteratorCallback::CreateLambda([&Result](UObject* Object)
+	{
+		Result = GetPathNameSafe(Object);
+		return FObjectChooserBase::EIteratorStatus::Stop;
+	}));
+	return Result;
+#else
+	return {};
 #endif
 }
 

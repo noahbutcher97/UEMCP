@@ -44,6 +44,8 @@ export function supportsInstancedStructLayout(summary) {
 const INSTANCE_TAGGED_TYPES = new Set([
   '/Script/CoreUObject.DirectoryPath', '/Script/CoreUObject.FilePath',
   '/Script/Chooser.ChooserNameColumn', '/Script/Chooser.NameContextProperty',
+  '/Script/Chooser.EnumColumn', '/Script/Chooser.EnumContextProperty',
+  '/Script/Chooser.FloatRangeColumn', '/Script/Chooser.FloatContextProperty',
   '/Script/Chooser.BoolColumn', '/Script/Chooser.BoolContextProperty',
   '/Script/Chooser.AssetChooser', '/Script/Chooser.SoftAssetChooser',
   '/Script/Chooser.NestedChooser', '/Script/Chooser.EvaluateChooser',
@@ -411,6 +413,10 @@ function readStructElement(cur, structType, outerFlags, names, opts) {
       reason: CONTAINER_REASONS.taggedStructTerminatorMissing,
       inner_type: structName,
     };
+  }
+  // Match a lone struct inside an instance: a dropped field would read as its default.
+  if (opts?.instanceDepth && (sub.unsupported.length || sub.truncated)) {
+    return { __unsupported__: true, reason: 'incomplete_instance_field', inner_type: structName };
   }
   if (opts?.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structType.name);
   return extractKnownStructFields(structName, sub.properties);
