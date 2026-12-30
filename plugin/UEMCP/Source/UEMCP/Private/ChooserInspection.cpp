@@ -228,7 +228,7 @@ namespace UEMCP::ChooserInspection
 			Issue(Issues, TEXT("unsupported_cell_layout"), Index);
 			return;
 		}
-		const auto* RowType = CastFieldChecked<FStructProperty>(Values->Inner)->Struct;
+		const UScriptStruct* RowType = CastFieldChecked<FStructProperty>(Values->Inner)->Struct;
 		const auto* Op = FindFProperty<FEnumProperty>(RowType, TEXT("Comparison"));
 		const auto* Byte = FindFProperty<FByteProperty>(RowType, TEXT("Value"));
 		const auto* Name = FindFProperty<FNameProperty>(RowType, TEXT("ValueName"));
