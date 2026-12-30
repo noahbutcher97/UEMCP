@@ -55,7 +55,7 @@ const LEDGER_FAILURES = new Set([
 const PRIVATE_PROTOCOL_LAUNCH = new WeakMap();
 
 export const VSCODE_NATIVE_MUTATION_CHARACTERIZATION = Object.freeze({
-  version: '1.128.1',
+  versions: Object.freeze(['1.128.1', '1.150.0']),
   profile_can_create_missing: true,
   add_mcp_profile_writes_default: true,
   same_name_replaces_full_object: true,

@@ -620,7 +620,7 @@ if (!worker) {
         t.assert(await pathDigest(locations.profile_metadata.path) === metadataBefore, 'VS Code adoption preserves profile metadata byte-for-byte');
         const noOp = await createApprovedPlan(domain, context);
         t.assert(noOp.operations.every(operation => operation.client_id !== 'vscode'), 'VS Code second plan is a no-op');
-        t.assert(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.version === row.version
+        t.assert(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.versions.includes(row.version)
           && VSCODE_NATIVE_MUTATION_CHARACTERIZATION.mutating_cli_allowed === false, 'VS Code mutation characterization remains exact-release-bound and production-disabled');
         await characterizeVsCodeProfileMutation({ root, row, runner, descriptor: context.descriptor });
       } else {
