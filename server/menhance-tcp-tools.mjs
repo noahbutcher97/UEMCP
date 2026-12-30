@@ -508,7 +508,7 @@ export const MENHANCE_SCHEMAS = {
   },
 
   get_chooser_table: {
-    description: 'Inspect live Chooser rows, name and bool filters, disabled rows, hard or soft assets, fallback and referenced tables. Embedded and external Choosers retain their object paths. Unknown layouts and reference cycles identify partial reads. Use a /Game package path.',
+    description: 'Inspect live Chooser rows, name, bool, enum and float range filters, disabled rows, hard or soft assets, fallback and referenced tables. Embedded and external Choosers retain their object paths. Unknown layouts and reference cycles identify partial reads. Use a /Game package path.',
     structuredErrors: true,
     schema: { asset_path: z.string().startsWith('/Game/').max(512) },
     isReadOp: true,
