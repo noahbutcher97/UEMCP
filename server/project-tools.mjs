@@ -99,6 +99,19 @@ export const WAIT_FOR_EDITOR_OUTPUT_SHAPE = {
   last_error: z.object({
     code: z.string().nullable(),
     nativeCode: z.string().nullable(),
+    liveness: z.object({
+      classification: z.enum([
+        'alive_game_thread_busy',
+        'alive_editor_closing',
+        'alive_game_thread_idle',
+        'unsupported_plugin',
+        'unresponsive',
+      ]),
+      in_flight_command: z.string().optional(),
+      in_flight_ms: z.number().nullable().optional(),
+      queued_commands: z.number().int().nullable().optional(),
+      error_code: z.string().optional(),
+    }).optional(),
     message: z.string(),
   }).nullable(),
   hint: z.string(),

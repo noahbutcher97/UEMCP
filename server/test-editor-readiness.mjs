@@ -144,15 +144,41 @@ const t = new TestRunner('editor readiness');
 }
 
 {
-  const liveness = { classification: 'alive_editor_closing' };
+  const { z } = await import('zod');
+  const { WAIT_FOR_EDITOR_OUTPUT_SHAPE } = await import('./project-tools.mjs');
+  const schema = z.object(WAIT_FOR_EDITOR_OUTPUT_SHAPE).strict();
+  const liveness = {
+    classification: 'alive_game_thread_busy',
+    in_flight_command: 'get_editor_state',
+    in_flight_ms: 42.5,
+    queued_commands: 2,
+  };
   const probe = createEditorProbe({
     tcpFn: async () => {
-      throw Object.assign(new Error('Listener answered, editor closing.'), { code: 'RESPONSE_TIMEOUT', liveness });
+      throw Object.assign(new Error('Listener answered, game thread busy.'), { code: 'RESPONSE_TIMEOUT', liveness });
     },
     port: 55558,
   });
   const res = await probe();
   t.assert(res.error?.liveness?.classification === liveness.classification, 'readiness retains the timeout diagnosis');
+  let clock = 0;
+  const outcome = await waitForEditorReady({
+    listProcesses: () => [{ pid: 7, cmdLine: 'x', commandLineAvailable: true, uprojectPath: 'D:/Proj/Proj.uproject' }],
+    attachedUproject: 'D:/Proj/Proj.uproject',
+    probe,
+    timeoutMs: 1000,
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+  });
+  const parsed = schema.safeParse({
+    ok: true,
+    effective_timeout_ms: 1000,
+    hint: readinessHint(outcome),
+    next_step: null,
+    ...outcome,
+  });
+  t.assert(parsed.success, `wait_for_editor output with liveness validates against outputSchema (${parsed.success ? 'ok' : parsed.error.message})`);
+  t.assert(outcome.last_error?.liveness?.in_flight_command === 'get_editor_state', 'wait_for_editor preserves structured liveness in last_error');
 }
 
 // Nothing listening at all is the ordinary pre-init case.
