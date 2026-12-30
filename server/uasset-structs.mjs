@@ -414,6 +414,10 @@ function readStructElement(cur, structType, outerFlags, names, opts) {
       inner_type: structName,
     };
   }
+  // Match a lone struct inside an instance: a dropped field would read as its default.
+  if (opts?.instanceDepth && (sub.unsupported.length || sub.truncated)) {
+    return { __unsupported__: true, reason: 'incomplete_instance_field', inner_type: structName };
+  }
   if (opts?.resolvedUnknownStructs && structName) opts.resolvedUnknownStructs.add(structType.name);
   return extractKnownStructFields(structName, sub.properties);
 }

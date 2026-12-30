@@ -13,11 +13,14 @@ const nameComparisons = new Map(['MatchEqual', 'MatchNotEqual', 'MatchAny'].map(
   name => ['ENameColumnCellValueComparison::' + name, name],
 ));
 
+// The package reader returns this marker for a name index outside the name table.
+const validName = value => typeof value === 'string' && !value.startsWith('[bad-fname-idx=');
+
 function nameCell(cell) {
   if (!cell || typeof cell !== 'object' || cell.unsupported || Array.isArray(cell)) return null;
   const comparison = cell.Comparison === undefined ? 'MatchEqual' : nameComparisons.get(cell.Comparison);
   const value = cell.Value === undefined ? 'None' : cell.Value;
-  return comparison && typeof value === 'string' ? { comparison, value } : null;
+  return comparison && validName(value) ? { comparison, value } : null;
 }
 
 const enumComparisons = new Map(['MatchEqual', 'MatchNotEqual', 'MatchAny'].map(
@@ -28,7 +31,7 @@ function enumCell(cell) {
   if (!cell || typeof cell !== 'object' || cell.unsupported || Array.isArray(cell)) return null;
   const { Value: value = 0, ValueName: value_name = 'None', Comparison, CompareNotEqual_DEPRECATED = false } = cell;
   const comparison = Comparison === undefined ? 'MatchEqual' : enumComparisons.get(Comparison);
-  if (!comparison || !Number.isInteger(value) || value < 0 || value > 255 || typeof value_name !== 'string' ||
+  if (!comparison || !Number.isInteger(value) || value < 0 || value > 255 || !validName(value_name) ||
       typeof CompareNotEqual_DEPRECATED !== 'boolean') return null;
   // PostLoad resolves a valid saved name before using the byte. Keep both saved fields.
   return { comparison: CompareNotEqual_DEPRECATED ? 'MatchNotEqual' : comparison, value, value_name };
@@ -61,6 +64,7 @@ const columnLayouts = new Map([
     input: '/Script/Chooser.BoolContextProperty', values: 'RowValuesWithAny', decode: cell => boolCells.get(cell),
   }],
 ]);
+const enumClasses = new Set(['/Script/CoreUObject.Enum', '/Script/Engine.UserDefinedEnum']);
 const fortniteMain = '86181d60844f64acded316aad6c7ea0d';
 // Chooser stores its row migration version as a property. The serializer
 // for soft result paths also uses FortniteMain's package custom version.
@@ -126,13 +130,19 @@ export function openChooserPackage(ctx, asset_path) {
         !chooserPackagePath(path) || path.includes(':')) return undefined;
     return path;
   }
+  function enumReference(ref) {
+    if (ref === undefined || ref?.kind === 'null') return null;
+    const imported = ctx.imports[-ref?.packageIndex - 1];
+    const type = imported?.classPackage + '.' + imported?.className;
+    return enumClasses.has(type) && typeof ref.packagePath === 'string' ? ref.packagePath : undefined;
+  }
   return (objectPath = rootPath) => {
     const index = byPath.get(objectPath);
     if (!index) fail('INVALID_CHOOSER_REFERENCE', 'Nested table does not belong to this root');
     const p = index === rootIndex ? main : fields(ctx.exports[index - 1]);
     if (index !== rootIndex && p.RootChooser?.packageIndex !== rootIndex)
       fail('INVALID_CHOOSER_REFERENCE', 'Nested table declares a different root');
-    return assembleTable(p, tableVersion, asset_path, objectPath, tableReference, taggedStructTypes);
+    return assembleTable(p, tableVersion, asset_path, objectPath, tableReference, enumReference, taggedStructTypes);
   };
 }
 
@@ -140,7 +150,7 @@ export function assembleRawChooser(ctx, { asset_path }) {
   return openChooserPackage(ctx, asset_path)();
 }
 
-function assembleTable(p, tableVersion, asset_path, object_path, tableReference, taggedStructTypes) {
+function assembleTable(p, tableVersion, asset_path, object_path, tableReference, enumReference, taggedStructTypes) {
   if ((p.Version !== undefined && (!Number.isInteger(p.Version) || p.Version < 0 || p.Version > tableVersion)) ||
       [p.Results, p.Columns, p.Results_DEPRECATED, p.Columns_DEPRECATED].some(value =>
         value !== undefined && (!Array.isArray(value) || value.length > 0))) {
@@ -204,21 +214,24 @@ function assembleTable(p, tableVersion, asset_path, object_path, tableReference,
       Object.assign(desc, settings);
     }
     desc.on_unresolved_input = 'pass_all_rows';
-    const input = fields.InputValue;
-    const binding = input?.value?.Binding;
+    // Column constructors create the input, so an omitted tag means its default. A failed read does not.
+    const input = fields.InputValue === undefined && !instance.issues?.some(issue => issue.name === 'InputValue')
+      ? { type: layout.input, value: {} } : fields.InputValue;
+    const saved = input?.value?.Binding;
+    const binding = saved === undefined ? {} : saved;
     const isEnum = layout.decode === enumCell;
     const expected = isEnum ? '/Script/Chooser.ChooserEnumPropertyBinding' : '/Script/Chooser.ChooserPropertyBinding';
     const legacy = input?.value?.PropertyBindingChain_DEPRECATED;
-    const enumPath = binding?.Enum === undefined || binding.Enum?.kind === 'null' ? null : binding.Enum?.packagePath;
-    if (input?.type === layout.input && binding && !binding.unsupported && !input.issues?.length &&
-        taggedStructTypes.get(binding) === expected &&
+    const enumPath = isEnum ? enumReference(binding?.Enum) : null;
+    if (input?.type === layout.input && input.value && binding && !binding.unsupported && !input.issues?.length &&
+        (saved === undefined || taggedStructTypes.get(binding) === expected) &&
         (legacy === undefined || (Array.isArray(legacy) && legacy.length === 0)) &&
-        (!isEnum || (input.value.Enum_DEPRECATED === undefined && (enumPath === null || typeof enumPath === 'string'))) &&
+        (!isEnum || (input.value.Enum_DEPRECATED === undefined && enumPath !== undefined)) &&
         (binding.ContextIndex === undefined || Number.isInteger(binding.ContextIndex)) &&
         (binding.IsBoundToRoot === undefined || typeof binding.IsBoundToRoot === 'boolean') &&
         (binding.PropertyBindingChain === undefined || Array.isArray(binding.PropertyBindingChain)) &&
         (binding.PropertyBindingChain?.length ?? 0) <= 32 &&
-        (binding.PropertyBindingChain ?? []).every(name => typeof name === 'string')) {
+        (binding.PropertyBindingChain ?? []).every(validName)) {
       if (isEnum) desc.enum_path = enumPath;
       desc.context_index = binding.ContextIndex ?? 0;
       desc.bound_to_root = binding.IsBoundToRoot ?? false;

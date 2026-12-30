@@ -238,6 +238,8 @@ bool UChooserFixtureLibrary::CreateFilterChooserFixture()
 	Modes.RowValues[0].ValueName = Binding.Enum->GetNameByValue(0);
 	Modes.RowValues[1].ValueName = Modes.RowValues[0].ValueName;
 	Modes.RowValues[1].Comparison = EEnumColumnCellValueComparison::MatchNotEqual;
+	Modes.RowValues[2].ValueName = Binding.Enum->GetNameByValue(1);
+	Modes.RowValues[2].Value = 1;
 	Modes.RowValues[2].Comparison = EEnumColumnCellValueComparison::MatchAny;
 
 	auto& Ranges = Table->ColumnsStructs.AddDefaulted_GetRef().InitializeAs<FFloatRangeColumn>();
