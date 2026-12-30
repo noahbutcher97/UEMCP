@@ -15,9 +15,10 @@ const str = s => cat(int(s.length + 1), Buffer.from(s + '\0'));
 const versionKey = (...words) => cat(...words.map(n => int(n | 0)));
 const base = versionKey(0x134a157e, 0xd5e249a3, 0x8d4e843c, 0x98fe9e31);
 const camera = versionKey(0x5426c227, 0x4b3145b2, 0x9b9bed1f, 0x327fb126);
-const guid = n => cat(int(n), int(2), int(3), int(4));
+const guidWords = n => [n, 0xab12cd34, 0x3, 0xfe98dc76];
+const guid = n => versionKey(...guidWords(n));
 // The same ID as Unreal's FGuid::ToString prints it.
-const shownGuid = n => [n, 2, 3, 4].map(word => word.toString(16).toUpperCase().padStart(8, '0')).join('');
+const shownGuid = n => guidWords(n).map(word => word.toString(16).toUpperCase().padStart(8, '0')).join('');
 const empty = int(0);
 const sized = bytes => cat(int(bytes.length), bytes);
 const core = '/Script/CoreUObject';
@@ -138,6 +139,7 @@ const oldIds = read(asset(({ stream, tag, type, struct }) => stream(
   tag('OverridenPropertyIDs', type('ArrayProperty', struct(['Guid', core])), cat(int(1), guid(7)), 8)),
 { kind: overridable, override: 0, flags: 8 }));
 t.assert(oldIds.overridden_property_ids?.[0] === shownGuid(7), 'pre-fix saved ID array');
+t.assert(oldIds.values?.OverridenPropertyIDs?.[0] === guid(7).toString('hex'), 'ordinary GUID properties keep file byte order');
 const legacy = read(asset(({ stream, type, tag, name }) => cat(byte(0), int(1), int(1), int(0), guid(1),
   name('Distance'), byte(3), int(0), stream(tag('Distance', type('IntProperty'), int(21)))), { version: 0 }));
 t.assert(legacy.values?.Distance === 21, 'initial unsized format');

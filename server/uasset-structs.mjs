@@ -28,7 +28,7 @@
 import {
   Cursor, PKG_UNVERSIONED_PROPERTIES, PKG_FILTER_EDITOR_ONLY,
   readFNameAtCursor, readLegacyPropertyTag, readTaggedPropertyStream, readTextPropertyValue,
-  readEdGraphPinType, serializedStructPath, SOFT_REFERENCE_PROPERTY_TYPES, UE4_INNER_ARRAY_TAG_INFO, UE5_LARGE_WORLD_COORDINATES,
+  readEdGraphPinType, guidBytesToOracleHex, serializedStructPath, SOFT_REFERENCE_PROPERTY_TYPES, UE4_INNER_ARRAY_TAG_INFO, UE5_LARGE_WORLD_COORDINATES,
 } from './uasset-parser.mjs';
 import { PROPERTY_READ_REASON_GROUPS, PropertyReadError } from './property-read-contract.mjs';
 
@@ -171,7 +171,7 @@ function readBagDescriptor(cur, names, opts, version) {
     return index > 0 && opts.summary.packageName && name ? `${opts.summary.packageName}.${name}` : name ?? null;
   };
   const valueTypeObject = reference();
-  const id = printedGuid(readFGuidBinary(cur));
+  const id = guidBytesToOracleHex(cur.readBytes(16));
   const name = readKnownFName(cur, names);
   const valueType = BAG_VALUES[cur.readUInt8()];
   bagCheck(valueType && valueType !== 'None' && name !== 'None');
@@ -254,7 +254,7 @@ function readBagBody(cur, path, names, opts, native) {
     const tagged = readBagFields(cur, names, nested);
     const ids = tagged.values.OverridenPropertyIDs ?? [];
     bagCheck(Array.isArray(ids) && ids.every(id => /^[0-9a-f]{32}$/i.test(id)));
-    return withBagOverrides(tagged, ids.map(printedGuid));
+    return withBagOverrides(tagged, ids.map(id => guidBytesToOracleHex(Buffer.from(id, 'hex'))));
   }
   bagCheck(native, layout);
   const format = version < 1 ? cur.readUInt8() : 1;
@@ -283,15 +283,10 @@ function readBagBody(cur, path, names, opts, native) {
   if (overrideKey) {
     const count = bagCount(cur);
     bagCheck(count * 16 <= cur.remaining());
-    const ids = Array.from({ length: count }, () => printedGuid(readFGuidBinary(cur)));
+    const ids = Array.from({ length: count }, () => guidBytesToOracleHex(cur.readBytes(16)));
     return withBagOverrides(bag, ids);
   }
   return bag;
-}
-
-// FGuid::ToString writes each 32-bit word most significant byte first.
-function printedGuid(fileOrderHex) {
-  return Buffer.from(fileOrderHex, 'hex').swap32().toString('hex').toUpperCase();
 }
 
 function withBagOverrides(bag, ids) {
