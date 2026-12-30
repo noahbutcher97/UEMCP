@@ -1360,6 +1360,14 @@ export function readTaggedPropertyStream(cur, endOffset, names, opts = {}) {
     // Static array elements repeat one name. Keep every element instead of
     // letting the last one replace the others.
     const store = (stored) => {
+      // Keep qualified layouts for callers that need to distinguish structurally
+      // identical bindings and row types without changing the property JSON.
+      if (opts.taggedStructTypes && stored && typeof stored === 'object') {
+        const item = tag.type === 'ArrayProperty' ? tag.typeParams?.[0] : null;
+        const struct = item?.name === 'StructProperty' ? item.params?.[0] :
+          tag.type === 'StructProperty' ? tag.typeParams?.[0] : null;
+        if (struct) opts.taggedStructTypes.set(stored, serializedStructPath(struct));
+      }
       const existing = properties[tag.name];
       if (existing === undefined || !Object.hasOwn(properties, tag.name)) {
         properties[tag.name] = tag.arrayIndex > 0 && !isUnsupported ? { __arrayIndex: tag.arrayIndex, value: stored } : stored;

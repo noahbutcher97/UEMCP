@@ -8,6 +8,13 @@
 #endif
 #include "ChooserFixtureLibrary.generated.h"
 
+UENUM(BlueprintType)
+enum class EUEMCPFilterMode : uint8
+{
+	First,
+	Second
+};
+
 USTRUCT()
 struct FUEMCPChooserInput
 {
@@ -18,6 +25,12 @@ struct FUEMCPChooserInput
 
 	UPROPERTY(EditAnywhere, Category = "Fixture")
 	bool bEnabled = false;
+
+	UPROPERTY(EditAnywhere, Category = "Fixture")
+	EUEMCPFilterMode Mode = EUEMCPFilterMode::First;
+
+	UPROPERTY(EditAnywhere, Category = "Fixture")
+	float Angle = 0;
 };
 
 USTRUCT()
@@ -55,6 +68,12 @@ class UChooserFixtureLibrary : public UBlueprintFunctionLibrary
 public:
 	UFUNCTION(BlueprintCallable, Category = "Fixture")
 	static bool CreateChooserFixture();
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static bool CreateFilterChooserFixture();
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static FString EvaluateFilterChooserFixture(EUEMCPFilterMode Mode, float Angle);
 
 	UFUNCTION(BlueprintCallable, Category = "Fixture")
 	static bool CreateInstancedStructFixture();

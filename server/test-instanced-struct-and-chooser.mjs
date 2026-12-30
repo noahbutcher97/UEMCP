@@ -10,7 +10,7 @@ import { assembleRawChooser } from './raw-chooser-inspection.mjs';
 import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } from './test-helpers.mjs';
 import { readPackageInspection } from './raw-package-inspection.mjs';
 import { exportInspection, readSavedInspection } from './saved-inspection-snapshot.mjs';
-import { readLiveChooser } from './chooser-table-references.mjs';
+import { chooserPackagePath, readLiveChooser } from './chooser-table-references.mjs';
 
 // Owned UE 5.9 Preview 2 packages, saved by UChooserFixtureLibrary. The engine
 // evaluator separately observed Idle, Run and the fallback on the disabled row.
@@ -134,6 +134,90 @@ for (const key of ['86181d60844f64acded316aad6c7ea0d', 'aa1c1ee25e4247afd46abf89
   const future = { ...table, summary: { ...table.summary, customVersions } };
   await t.assertRejects(() => assembleRawChooser(future, args), /supported editor package/, 'unknown future custom version ' + key);
 }
+const withoutMain = { ...tableContext, summary: { ...tableContext.summary,
+  customVersions: tableContext.summary.customVersions.filter(row => row.key !== '86181d60844f64acded316aad6c7ea0d') } };
+t.assert(assembleRawChooser(withoutMain, args).complete, '1018 supports table version 3 without FortniteMain');
+await t.assertRejects(() => assembleRawChooser({ ...withoutMain, summary: { ...withoutMain.summary, fileVersionUE5: 1017 } }, args),
+  /supported editor package/, 'other object versions cannot omit FortniteMain');
+const base = '/Game/Owned/Root.Root';
+t.assert(chooserPackagePath(base + ':Quiet Branch.Deep Child') === '/Game/Owned/Root', 'spaces inside nested names');
+for (const path of ['/Game/Bad Folder/Root.Root', '/Game/Bad Root.Bad Root', ...[' A', 'A ', 'A. B', 'A .B', 'A/B', 'A:B', 'A\tB', 'A\n'].map(s => base + ':' + s)]) {
+  t.assert(chooserPackagePath(path) === null, 'reject invalid path ' + JSON.stringify(path));
+}
+
+// Generate a tagged export in memory using the owned package's summary and script imports.
+function filterTable({ comparison, binding = 'ChooserEnumPropertyBinding', legacy = false,
+  oldChain = false, rowType = 'ChooserEnumRowData', min = 135, limit = 180, count = 1,
+  defaultCells = false, rangeBinding = 'ChooserPropertyBinding', oldEnum = false } = {}) {
+  const names = [...tableContext.names];
+  const int = n => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeInt32LE(n);
+    return bytes;
+  };
+  const name = key => Buffer.concat([int(names.includes(key) ? names.indexOf(key) : names.push(key) - 1), int(0)]);
+  const type = (key, ...params) => Buffer.concat([name(key), int(params.length), ...params]);
+  const struct = key => type('StructProperty', type(key, type(key === 'InstancedStruct' ? '/Script/CoreUObject' : '/Script/Chooser')));
+  const tag = (key, spec, data, flags = 0) => Buffer.concat([name(key), spec, int(data.length), Buffer.from([flags]), data]);
+  const fields = (...tags) => Buffer.concat([...tags, name('None')]);
+  const flag = key => tag(key, type('BoolProperty'), Buffer.alloc(0), 16);
+  const array = (key, item, elements, flags) => tag(key, type('ArrayProperty', item), Buffer.concat([int(elements.length), ...elements]), flags);
+  const types = ['EnumColumn', 'EnumContextProperty', 'FloatRangeColumn', 'FloatContextProperty'];
+  const firstImport = tableContext.imports.findIndex(entry => entry.className === 'ScriptStruct') + 1;
+  const enumRef = -tableContext.imports.length - 1;
+  const instance = (key, ...tags) => {
+    const body = fields(...tags);
+    return Buffer.concat([int(-firstImport - types.indexOf(key)), int(body.length), body]);
+  };
+  const input = (key, layout) => tag('InputValue', struct('InstancedStruct'), instance(key,
+    tag('Binding', struct(layout), fields(...(key === types[1] ? [tag('Enum', type('ObjectProperty'), int(enumRef))] : []))),
+    ...(oldEnum ? [tag('Enum_DEPRECATED', type('ObjectProperty'), int(enumRef))] : []),
+    ...(oldChain ? [array('PropertyBindingChain_DEPRECATED', type('NameProperty'), [name('Old')])] : [])), 8);
+  const rows = (key, cell) => array('RowValues', struct(key), Array(count).fill(defaultCells ? fields() : cell));
+  const mode = instance(types[0], input(types[1], binding), rows(rowType, fields(
+    ...(comparison === undefined ? [] : [tag('Comparison', type('EnumProperty', type('EEnumColumnCellValueComparison')),
+      name('EEnumColumnCellValueComparison::' + comparison))]),
+    tag('ValueName', type('NameProperty'), name('Mode::First')), tag('Value', type('ByteProperty'), Buffer.from([7])),
+    ...(legacy ? [flag('CompareNotEqual_DEPRECATED')] : []))));
+  const range = instance(types[2], input(types[3], rangeBinding), ...(defaultCells ? [] : [flag('bWrapInput')]),
+    tag('MaxValue', type('DoubleProperty'), Buffer.from(new Float64Array([limit]).buffer)),
+    rows('ChooserFloatRangeRowData', fields(tag('Min', type('FloatProperty'), Buffer.from(new Float32Array([min]).buffer)),
+      tag('Max', type('FloatProperty'), Buffer.from(new Float32Array([-135]).buffer)))));
+  const payload = fields(array('ColumnsStructs', struct('InstancedStruct'), [mode, range], 8),
+    array('ResultsStructs', struct('InstancedStruct'), [Buffer.alloc(8)], 8));
+  const exports = tableContext.exports.map(e => e.bIsAsset ? { ...e, serialOffset: 0, serialSize: payload.length + 2,
+    scriptSerializationStartOffset: 1, scriptSerializationEndOffset: payload.length + 2 } : e);
+  const resolve = i => i === enumRef ? { kind: 'import', packagePath: '/Script/Owned.EMode' } :
+    types[-i - firstImport] ? { packagePath: '/Script/Chooser.' + types[-i - firstImport] } : tableContext.resolve(i);
+  return assembleRawChooser({ ...withoutMain, names, exports, resolve, buf: Buffer.concat([Buffer.alloc(2), payload]) }, args);
+}
+const filters = filterTable();
+t.assert(filters.complete && filters.columns[0].enum_path === '/Script/Owned.EMode' && filters.columns[1].wrap_input && filters.columns[1].min_value === -180 &&
+  isDeepStrictEqual(filters.rows[0].cells, [
+    { column_index: 0, comparison: 'MatchEqual', value: 7, value_name: 'Mode::First' },
+    { column_index: 1, min: 135, max: -135, no_min: false, no_max: false },
+  ]), 'tagged filters retain byte, name, range and defaults', JSON.stringify(filters));
+const defaults = filterTable({ defaultCells: true });
+t.assert(defaults.complete && defaults.columns[1].wrap_input === false && isDeepStrictEqual(defaults.rows[0].cells, [
+  { column_index: 0, comparison: 'MatchEqual', value: 0, value_name: 'None' },
+  { column_index: 1, min: 0, max: 0, no_min: false, no_max: false },
+]), 'empty tagged cells use the declared defaults');
+t.assert(filterTable({ legacy: true }).rows[0].cells[0]?.comparison === 'MatchNotEqual' &&
+  filterTable({ comparison: 'MatchAny' }).rows[0].cells[0]?.comparison === 'MatchAny', 'legacy inequality and any');
+for (const [options, reason] of [
+  [{ comparison: 'Modulus' }, 'unsupported_cell_layout'], [{ comparison: 'Unknown' }, 'unsupported_cell_layout'],
+  [{ rowType: 'OtherRow' }, 'unsupported_column_type_or_layout'],
+  [{ oldEnum: true }, 'unsupported_or_oversized_input_binding'],
+  [{ rangeBinding: 'ChooserEnumPropertyBinding' }, 'unsupported_or_oversized_input_binding'],
+  [{ oldChain: true }, 'unsupported_or_oversized_input_binding'],
+  [{ binding: 'ChooserPropertyBinding' }, 'unsupported_or_oversized_input_binding'],
+  [{ min: NaN }, 'unsupported_cell_layout'], [{ limit: Infinity }, 'unsupported_column_type_or_layout'],
+  [{ count: 0 }, 'cell_count_mismatch'],
+]) {
+  const result = filterTable(options);
+  t.assert(!result.complete && result.issues.some(issue => issue.reason === reason), 'refuse ' + Object.keys(options)[0] + ' ' + reason);
+}
+
 const prefix = 'uemcp-chooser-routes-';
 const project = createCanonicalScratchRoot(prefix);
 try {

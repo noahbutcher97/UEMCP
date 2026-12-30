@@ -44,6 +44,8 @@ export function supportsInstancedStructLayout(summary) {
 const INSTANCE_TAGGED_TYPES = new Set([
   '/Script/CoreUObject.DirectoryPath', '/Script/CoreUObject.FilePath',
   '/Script/Chooser.ChooserNameColumn', '/Script/Chooser.NameContextProperty',
+  '/Script/Chooser.EnumColumn', '/Script/Chooser.EnumContextProperty',
+  '/Script/Chooser.FloatRangeColumn', '/Script/Chooser.FloatContextProperty',
   '/Script/Chooser.BoolColumn', '/Script/Chooser.BoolContextProperty',
   '/Script/Chooser.AssetChooser', '/Script/Chooser.SoftAssetChooser',
   '/Script/Chooser.NestedChooser', '/Script/Chooser.EvaluateChooser',

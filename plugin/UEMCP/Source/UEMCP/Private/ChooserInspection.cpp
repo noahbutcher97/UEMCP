@@ -3,6 +3,7 @@
 #include "SavedInspectionSource.h"
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
+#include "Internationalization/Regex.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
@@ -38,6 +39,14 @@ namespace UEMCP::ChooserInspection
 		if (Row != INDEX_NONE) I->SetNumberField(TEXT("row_index"), Row);
 		if (bFallback) I->SetBoolField(TEXT("fallback"), true);
 		Issues.Add(MakeShared<FJsonValueObject>(I));
+	}
+
+	// Match the server's nested segments before resolving any object inside the root.
+	bool ValidNestedPath(const FString& Suffix)
+	{
+		const FRegexPattern Pattern(TEXT("\\A[\\p{L}\\p{N}_-]+(?: +[\\p{L}\\p{N}_-]+)*(?:\\.[\\p{L}\\p{N}_-]+(?: +[\\p{L}\\p{N}_-]+)*)*\\z"));
+		FRegexMatcher Matcher(Pattern, Suffix);
+		return Matcher.FindNext();
 	}
 
 	bool OwnsNestedTable(UObject* Root, UObject* Child)
@@ -123,13 +132,29 @@ namespace UEMCP::ChooserInspection
 		if (!Input) return false;
 		const auto* Param = Input->ContainerPtrToValuePtr<FInstancedStruct>(Column.GetMemory());
 		if (!Param->IsValid() || Param->GetScriptStruct()->GetPathName() != ExpectedType) return false;
-		const auto* Binding = StructField(Param->GetScriptStruct(), TEXT("Binding"), TEXT("/Script/Chooser.ChooserPropertyBinding"));
+		const bool bEnum = Column.GetScriptStruct()->GetPathName() == TEXT("/Script/Chooser.EnumColumn");
+		const auto* Binding = StructField(Param->GetScriptStruct(), TEXT("Binding"),
+			bEnum ? TEXT("/Script/Chooser.ChooserEnumPropertyBinding") : TEXT("/Script/Chooser.ChooserPropertyBinding"));
 		if (!Binding) return false;
 		const void* Data = Binding->ContainerPtrToValuePtr<void>(Param->GetMemory());
 		const auto* Chain = FindFProperty<FArrayProperty>(Binding->Struct, TEXT("PropertyBindingChain"));
 		const auto* Index = FindFProperty<FIntProperty>(Binding->Struct, TEXT("ContextIndex"));
 		const auto* Root = FindFProperty<FBoolProperty>(Binding->Struct, TEXT("IsBoundToRoot"));
 		if (!Chain || !CastField<FNameProperty>(Chain->Inner) || !Index || !Root) return false;
+		if (bEnum)
+		{
+			const auto* EnumField = FindFProperty<FObjectProperty>(Binding->Struct, TEXT("Enum"));
+			if (!EnumField || EnumField->PropertyClass != UEnum::StaticClass()) return false;
+			const UObject* Enum = EnumField->GetObjectPropertyValue_InContainer(Data);
+			if (Enum)
+			{
+				const FString Path = Enum->GetPathName();
+				if (Path.Len() > TextRemaining) return false;
+				Description->SetStringField(TEXT("enum_path"), Path);
+				TextRemaining -= Path.Len();
+			}
+			else Description->SetField(TEXT("enum_path"), MakeShared<FJsonValueNull>());
+		}
 		Description->SetNumberField(TEXT("context_index"), Index->GetPropertyValue_InContainer(Data));
 		Description->SetBoolField(TEXT("bound_to_root"), Root->GetPropertyValue_InContainer(Data));
 		FScriptArrayHelper Names(Chain, Chain->ContainerPtrToValuePtr<void>(Data));
@@ -175,6 +200,93 @@ namespace UEMCP::ChooserInspection
 		}
 	}
 
+	void ReadFilterCells(const FInstancedStruct& Col, bool bEnum, int32 Index, FJson& Desc,
+		TArray<FValues>& RowCells, FValues& Issues, int32& TextRemaining)
+	{
+		const auto* Struct = Col.GetScriptStruct();
+		const void* ColumnData = Col.GetMemory();
+		if (!bEnum)
+		{
+			const auto* Wrap = FindFProperty<FBoolProperty>(Struct, TEXT("bWrapInput"));
+			const auto* Lower = FindFProperty<FDoubleProperty>(Struct, TEXT("MinValue"));
+			const auto* Upper = FindFProperty<FDoubleProperty>(Struct, TEXT("MaxValue"));
+			if (!Wrap || !Lower || !Upper || !FMath::IsFinite(Lower->GetPropertyValue_InContainer(ColumnData)) ||
+				!FMath::IsFinite(Upper->GetPropertyValue_InContainer(ColumnData)))
+			{
+				Issue(Issues, TEXT("unsupported_column_type_or_layout"), Index);
+				return;
+			}
+			Desc->SetBoolField(TEXT("wrap_input"), Wrap->GetPropertyValue_InContainer(ColumnData));
+			Desc->SetNumberField(TEXT("min_value"), Lower->GetPropertyValue_InContainer(ColumnData));
+			Desc->SetNumberField(TEXT("max_value"), Upper->GetPropertyValue_InContainer(ColumnData));
+		}
+
+		const auto* Values = StructArray(Struct, TEXT("RowValues"), bEnum ?
+			TEXT("/Script/Chooser.ChooserEnumRowData") : TEXT("/Script/Chooser.ChooserFloatRangeRowData"));
+		if (!Values)
+		{
+			Issue(Issues, TEXT("unsupported_cell_layout"), Index);
+			return;
+		}
+		const auto* RowType = CastFieldChecked<FStructProperty>(Values->Inner)->Struct;
+		const auto* Op = FindFProperty<FEnumProperty>(RowType, TEXT("Comparison"));
+		const auto* Byte = FindFProperty<FByteProperty>(RowType, TEXT("Value"));
+		const auto* Name = FindFProperty<FNameProperty>(RowType, TEXT("ValueName"));
+		const auto* Lower = FindFProperty<FFloatProperty>(RowType, TEXT("Min"));
+		const auto* Upper = FindFProperty<FFloatProperty>(RowType, TEXT("Max"));
+		const auto* NoMin = FindFProperty<FBoolProperty>(RowType, TEXT("bNoMin"));
+		const auto* NoMax = FindFProperty<FBoolProperty>(RowType, TEXT("bNoMax"));
+		if (bEnum ? (!Op || !Op->GetEnum() || Op->GetEnum()->GetPathName() != TEXT("/Script/Chooser.EEnumColumnCellValueComparison") ||
+			!Byte || !Name) : (!Lower || !Upper || !NoMin || !NoMax))
+		{
+			Issue(Issues, TEXT("unsupported_cell_layout"), Index);
+			return;
+		}
+		FScriptArrayHelper Cells(Values, Values->ContainerPtrToValuePtr<void>(ColumnData));
+		if (Cells.Num() != RowCells.Num()) Issue(Issues, TEXT("cell_count_mismatch"), Index);
+		for (int32 Row = 0; Row < FMath::Min(Cells.Num(), RowCells.Num()); ++Row)
+		{
+			const void* Data = Cells.GetRawPtr(Row);
+			FJson Cell = MakeShared<FJsonObject>();
+			Cell->SetNumberField(TEXT("column_index"), Index);
+			if (bEnum)
+			{
+				const int64 Raw = Op->GetUnderlyingProperty()->GetUnsignedIntPropertyValue(Op->ContainerPtrToValuePtr<void>(Data));
+				const FString Comparison = Op->GetEnum()->GetNameStringByValue(Raw);
+				if (Comparison != TEXT("MatchEqual") && Comparison != TEXT("MatchNotEqual") && Comparison != TEXT("MatchAny"))
+				{
+					Issue(Issues, TEXT("unsupported_cell_layout"), Index, Row);
+					continue;
+				}
+				const FString Key = Name->GetPropertyValue_InContainer(Data).ToString();
+				if (Key.Len() > TextRemaining)
+				{
+					Issue(Issues, TEXT("cell_text_limit"), Index, Row);
+					return;
+				}
+				TextRemaining -= Key.Len();
+				Cell->SetStringField(TEXT("comparison"), Comparison);
+				Cell->SetNumberField(TEXT("value"), Byte->GetPropertyValue_InContainer(Data));
+				Cell->SetStringField(TEXT("value_name"), Key);
+			}
+			else
+			{
+				const float Min = Lower->GetPropertyValue_InContainer(Data);
+				const float Max = Upper->GetPropertyValue_InContainer(Data);
+				if (!FMath::IsFinite(Min) || !FMath::IsFinite(Max))
+				{
+					Issue(Issues, TEXT("unsupported_cell_layout"), Index, Row);
+					continue;
+				}
+				Cell->SetNumberField(TEXT("min"), Min);
+				Cell->SetNumberField(TEXT("max"), Max);
+				Cell->SetBoolField(TEXT("no_min"), NoMin->GetPropertyValue_InContainer(Data));
+				Cell->SetBoolField(TEXT("no_max"), NoMax->GetPropertyValue_InContainer(Data));
+			}
+			RowCells[Row].Add(MakeShared<FJsonValueObject>(Cell));
+		}
+	}
+
 	void ReadColumn(const FInstancedStruct& Col, int32 Index, FValues& Columns, TArray<FValues>& RowCells, FValues& Issues, int32& TextRemaining)
 	{
 		FJson Desc = MakeShared<FJsonObject>();
@@ -187,14 +299,23 @@ namespace UEMCP::ChooserInspection
 			Desc->SetBoolField(TEXT("disabled"), Disabled->GetPropertyValue_InContainer(Col.GetMemory()));
 		else Issue(Issues, TEXT("missing_column_disabled_state"), Index);
 		const bool bBool = Type == TEXT("/Script/Chooser.BoolColumn");
-		if (!bBool && Type != TEXT("/Script/Chooser.ChooserNameColumn"))
+		const bool bEnum = Type == TEXT("/Script/Chooser.EnumColumn");
+		const bool bRange = Type == TEXT("/Script/Chooser.FloatRangeColumn");
+		if (!bBool && !bEnum && !bRange && Type != TEXT("/Script/Chooser.ChooserNameColumn"))
 		{
 			Issue(Issues, TEXT("unsupported_column_type_or_layout"), Index);
 			return;
 		}
 		Desc->SetStringField(TEXT("on_unresolved_input"), TEXT("pass_all_rows"));
-		const TCHAR* BindingType = bBool ? TEXT("/Script/Chooser.BoolContextProperty") : TEXT("/Script/Chooser.NameContextProperty");
+		const TCHAR* BindingType = bEnum ? TEXT("/Script/Chooser.EnumContextProperty") :
+			bRange ? TEXT("/Script/Chooser.FloatContextProperty") :
+			bBool ? TEXT("/Script/Chooser.BoolContextProperty") : TEXT("/Script/Chooser.NameContextProperty");
 		if (!ReadBinding(Col, BindingType, Desc, TextRemaining)) Issue(Issues, TEXT("unsupported_or_oversized_input_binding"), Index);
+		if (bEnum || bRange)
+		{
+			ReadFilterCells(Col, bEnum, Index, Desc, RowCells, Issues, TextRemaining);
+			return;
+		}
 		if (bBool)
 		{
 			ReadBoolCells(Col, Index, RowCells, Issues);
@@ -265,7 +386,8 @@ namespace UEMCP::ChooserInspection
 		FString ObjectPath;
 		if (Params->TryGetStringField(TEXT("object_path"), ObjectPath) && ObjectPath != ObjPath)
 		{
-			if (ObjectPath.Len() > 512 || !ObjectPath.StartsWith(ObjPath + TEXT(":"), ESearchCase::CaseSensitive))
+			if (ObjectPath.Len() > 512 || !ObjectPath.StartsWith(ObjPath + TEXT(":"), ESearchCase::CaseSensitive) ||
+				!ValidNestedPath(ObjectPath.Mid(ObjPath.Len() + 1)))
 			{
 				BuildErrorResponse(Out, TEXT("Expected a table owned by the requested package"), TEXT("INVALID_CHOOSER_REFERENCE"));
 				return;

@@ -3,10 +3,18 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { supportsSavedRigModel, nativeExportDecoders } from './native-export-decoders.mjs';
+import { Cursor } from './uasset-parser.mjs';
 import { executeOfflineTool } from './offline-tools.mjs';
 import { createCanonicalScratchRoot, cleanupCanonicalScratchRoot, TestRunner } from './test-helpers.mjs';
 
 const t = new TestRunner('Direct package inspection');
+const summary = { fileVersionUE5: 1012, packageFlags: 0, customVersions: [{ key: '9b9549dce74dc05388ea5691395d7c5e', version: 9 }] };
+const link = new Cursor(Buffer.from([4, 0, 0, 0, 65, 46, 88, 0, 4, 0, 0, 0, 66, 46, 89, 0]));
+const pair = nativeExportDecoders.get('/Script/RigVMDeveloper.RigVMLink')(link, { summary });
+t.assert(pair.SourcePinPath === 'A.X' && pair.TargetPinPath === 'B.Y' && !link.remaining(), '5.4 link consumes both directed pin paths');
+t.assert(!supportsSavedRigModel({ ...summary, fileVersionUE5: 1013 }) &&
+  !supportsSavedRigModel({ ...summary, customVersions: [{ ...summary.customVersions[0], version: 10 }] }), 'only the qualified pair');
 const prefix = 'uemcp-direct-inspection-';
 const project = createCanonicalScratchRoot(prefix);
 const fixture = fileURLToPath(new URL('./fixtures/serialization/ue5.9-chooser-v1/Content', import.meta.url));

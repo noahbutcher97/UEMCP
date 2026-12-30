@@ -1,7 +1,9 @@
 // Unreal prints the first subobject after a colon and deeper outers after dots.
 const segment = '[\\p{L}\\p{N}_-]+';
+const nestedSegment = segment + '(?: +' + segment + ')*';
+export const validNestedSegment = new RegExp('^' + nestedSegment + '$', 'u');
 const objectName = new RegExp('^(/Game/(?:' + segment + '/)*(' + segment + '))\\.(' + segment +
-  ')(?::' + segment + '(?:\\.' + segment + ')*)?$', 'u');
+  ')(?::' + nestedSegment + '(?:\\.' + nestedSegment + ')*)?$', 'u');
 const nested = '/Script/Chooser.NestedChooser';
 const external = '/Script/Chooser.EvaluateChooser';
 
