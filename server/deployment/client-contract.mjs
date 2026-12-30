@@ -37,7 +37,7 @@ export const RELEASE_GATES = Object.freeze({
   claude: Object.freeze({ versions: frozenVersions(['2.1.210']) }),
   codex: Object.freeze({ versions: frozenVersions(['0.144.4', '0.180.0']) }),
   gemini: Object.freeze({ versions: frozenVersions(['0.41.2']) }),
-  vscode: Object.freeze({ versions: frozenVersions(['1.128.1']) }),
+  vscode: Object.freeze({ versions: frozenVersions(['1.128.1', '1.150.0']) }),
 });
 
 export async function runActiveClientLaunch(context, evidence, callback) {

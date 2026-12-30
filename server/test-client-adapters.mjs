@@ -840,7 +840,7 @@ function environment(root) {
   };
 }
 
-function vscodeLaunch(root, { version = '1.128.1', writeSupported = version === '1.128.1' } = {}) {
+function vscodeLaunch(root, { version = '1.128.1', writeSupported = classifySupportedVersion('vscode', version) === 'release_gated' } = {}) {
   const installRoot = resolve(join(root, 'vscode-install'));
   const command = write(join(installRoot, 'Code.exe'), 'code');
   const cli = write(join(installRoot, '5264f2156c', 'resources', 'app', 'out', 'cli.js'), 'export {};\n');
@@ -1174,7 +1174,7 @@ function vscodeContext(root, overrides = {}) {
     const bound = new Set(plan.operations[0].read_only_paths.map(row => row.path));
     t.assert([context.launch.command, ...context.launch.args_prefix, context.descriptor.command, ...context.descriptor.args].every(path => bound.has(resolve(path))), 'VS Code plan binds client and server launch evidence');
 
-    const unsupportedContext = vscodeContext(root, { launch: vscodeLaunch(root, { version: '1.129.0', writeSupported: false }) });
+    const unsupportedContext = vscodeContext(root, { launch: vscodeLaunch(root, { version: '1.151.0', writeSupported: false }) });
     const unsupportedInspection = await adapter.inspect(unsupportedContext, await adapter.detect(unsupportedContext));
     const unsupportedPlan = await adapter.plan(unsupportedContext, unsupportedInspection, unsupportedContext.descriptor);
     t.assert(unsupportedPlan.status === 'UNSUPPORTED_VERSION' && unsupportedPlan.operations.length === 0, 'unknown VS Code versions cannot plan writes');
@@ -1406,7 +1406,8 @@ function vscodeContext(root, overrides = {}) {
 
 // Installed VS Code 1.128.1 behavior permanently forbids production CLI mutation.
 {
-  t.assert(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.version === '1.128.1', 'VS Code mutation characterization is release-bound');
+  t.assert(Object.isFrozen(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.versions)
+    && JSON.stringify(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.versions) === JSON.stringify(RELEASE_GATES.vscode.versions), 'VS Code mutation characterization covers exactly the gated releases');
   t.assert(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.profile_can_create_missing === true, 'VS Code profile launch can create a missing profile');
   t.assert(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.add_mcp_profile_writes_default === true, 'VS Code add-mcp profile targeting hazard remains locked');
   t.assert(VSCODE_NATIVE_MUTATION_CHARACTERIZATION.same_name_replaces_full_object === true, 'VS Code same-name add replacement hazard remains locked');
@@ -1487,8 +1488,13 @@ async function rejectedError(fn) {
   t.assert(JSON.stringify(RELEASE_GATES.claude.versions) === JSON.stringify(['2.1.210']), 'Claude release gate is exact');
   t.assert(JSON.stringify(RELEASE_GATES.codex.versions) === JSON.stringify(['0.144.4', '0.180.0']), 'Codex release gate is exact');
   t.assert(JSON.stringify(RELEASE_GATES.gemini.versions) === JSON.stringify(['0.41.2']), 'Gemini release gate is exact');
-  t.assert(JSON.stringify(RELEASE_GATES.vscode.versions) === JSON.stringify(['1.128.1']), 'VS Code release gate is exact');
+  t.assert(JSON.stringify(RELEASE_GATES.vscode.versions) === JSON.stringify(['1.128.1', '1.150.0']), 'VS Code release gate is exact');
+  t.assert(classifySupportedVersion('vscode', '1.128.1') === 'release_gated' && classifySupportedVersion('vscode', '1.150.0') === 'release_gated', 'both exact VS Code releases allow writes');
+  t.assert(classifySupportedVersion('vscode', '1.129.0') === 'known_unsupported' && classifySupportedVersion('vscode', '1.149.0') === 'known_unsupported', 'intermediate VS Code versions stay inspect-only');
+  t.assert(classifySupportedVersion('vscode', '1.150.1') === 'unknown_newer', 'newer VS Code release stays inspect-only');
   t.assert(classifySupportedVersion('claude', '2.1.210') === 'release_gated', 'exact gated version allows writes');
+  t.assert(classifySupportedVersion('claude', '2.1.358') === 'unknown_newer', 'Claude with unverified native reads stays inspect-only');
+  t.assert(classifySupportedVersion('gemini', '0.73.0') === 'unknown_newer', 'Gemini with ambiguous trust evidence stays inspect-only');
   t.assert(classifySupportedVersion('claude', '2.1.209') === 'known_unsupported', 'uncharacterized older Claude release remains inspect-only');
   t.assert(classifySupportedVersion('codex', '0.143.0') === 'known_unsupported', 'older version is known unsupported');
   t.assert(classifySupportedVersion('codex', '0.180.0') === 'release_gated', 'second exact Codex release allows writes');

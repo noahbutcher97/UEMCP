@@ -10516,7 +10516,7 @@ var RELEASE_GATES = Object.freeze({
   claude: Object.freeze({ versions: frozenVersions(["2.1.210"]) }),
   codex: Object.freeze({ versions: frozenVersions(["0.144.4", "0.180.0"]) }),
   gemini: Object.freeze({ versions: frozenVersions(["0.41.2"]) }),
-  vscode: Object.freeze({ versions: frozenVersions(["1.128.1"]) })
+  vscode: Object.freeze({ versions: frozenVersions(["1.128.1", "1.150.0"]) })
 });
 async function runActiveClientLaunch(context, evidence, callback) {
   if (!context || typeof context !== "object" || !evidence || !CLIENT_IDS.includes(evidence.client_id) || !["native", "protocol"].includes(evidence.kind) || typeof callback !== "function") {
@@ -19838,7 +19838,7 @@ var LEDGER_FAILURES3 = /* @__PURE__ */ new Set([
 ]);
 var PRIVATE_PROTOCOL_LAUNCH4 = /* @__PURE__ */ new WeakMap();
 var VSCODE_NATIVE_MUTATION_CHARACTERIZATION = Object.freeze({
-  version: "1.128.1",
+  versions: Object.freeze(["1.128.1", "1.150.0"]),
   profile_can_create_missing: true,
   add_mcp_profile_writes_default: true,
   same_name_replaces_full_object: true,
