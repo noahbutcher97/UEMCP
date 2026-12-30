@@ -31,8 +31,9 @@ function asset(make, { version = 5, override = 2, kind = standard, flags = 8, ar
     customVersions: [[base, version], [camera, override]],
     asset: { name: 'DA_TestBag', body: name => {
       const type = (text, ...params) => cat(name(text), int(params.length), ...params);
-      const struct = ([leaf, module]) => type('StructProperty', type(leaf, type(module)));
-      const tag = (key, tree, data, bits = 0) => cat(name(key), tree, int(data.length), byte(bits), data);
+      const struct = ([leaf, module]) => type('StructProperty', module ? type(leaf, type(module)) : type(leaf));
+      const tag = (key, tree, data, bits = 0, id) => cat(name(key), tree, int(data.length), byte(bits),
+        ...(bits & 0x02 ? [guid(id)] : []), data);
       const stream = (...fields) => cat(...fields, name('None'));
       const desc = (key, id, value, containers = [], ref = 0) => cat(int(ref), guid(id), name(key), byte(value),
         byte(containers.length), Buffer.from(containers), int(0), ...(version >= 4 ? [Buffer.alloc(8)] : []),
@@ -59,7 +60,7 @@ const fields = ({ name, type, struct, tag, stream, desc, bag }) => bag([
   desc('Ticks', 10, 4), desc('Speed', 11, 5), desc('Scale', 12, 6), desc('Caption', 13, 9),
   desc('Facing', 14, 11, [], -1), desc('Tint', 15, 11, [], -1),
 ],
-  tag('CameraDistance', type('IntProperty'), int(420)),
+  tag('CameraDistance', type('IntProperty'), int(420), 0x02, 1),
   tag('EnableTracking', type('BoolProperty'), Buffer.alloc(0), 16),
   tag('RigLabel', type('StrProperty'), str('Wide')),
   tag('PivotOffset', struct(['Vector', core]), Buffer.from(new Float64Array([1, 2, 3]).buffer), 8),
@@ -76,6 +77,17 @@ const fields = ({ name, type, struct, tag, stream, desc, bag }) => bag([
   tag('Tint', struct(['LinearColor', core]), Buffer.from(new Float32Array([1, 0, 0, 1]).buffer), 8));
 
 const bytes = asset(fields);
+const ctx = parsePropertyReadBuffer(bytes);
+t.assert(ctx.exports[0].bIsAsset === true && ctx.exports[0].scriptSerializationEndOffset === ctx.exports[0].serialSize,
+  'asset flag and script end align in the export row');
+const limited = readExportProperties(bytes, ctx.exports[0], ctx.names, { ...ctx, maxBytes: 4 });
+t.assert(limited.properties.Settings?.reason === 'size_budget_exceeded', 'inner field budget', JSON.stringify(limited));
+const missing = readExportProperties(bytes, ctx.exports[0], ctx.names, { ...ctx, summary: undefined });
+t.assert(missing.properties.Settings?.reason === 'unsupported_property_bag_layout', 'missing package summary');
+t.assert(read(asset(fields, { kind: ['InstancedPropertyBag'] })).values?.CameraDistance === 420,
+  'unqualified bag uses the shared handler');
+const local = read(asset(({ desc, bag }) => bag([desc('Local', 1, 12, [], 1)])));
+t.assert(local.descriptors?.[0].value_type_object === '/Game/DA_TestBag.DA_TestBag', 'local export reference');
 const decoded = read(bytes);
 const v = decoded.values;
 t.assert(v?.CameraDistance === 420 && v.EnableTracking && v.RigLabel === 'Wide', 'int, bool and string', JSON.stringify(decoded));
@@ -147,6 +159,9 @@ t.assert(corruptDepth.reason === 'invalid_property_bag', 'descriptor container d
 const unlisted = read(asset(({ bag, tag, type }) => bag([], tag('Extra', type('IntProperty'), int(7)))));
 t.assert(unlisted.reason === 'invalid_property_bag', 'value outside declared schema');
 const badElement = read(asset(() => cat(int(2), empty, byte(1)), { array: true }));
+t.assert(badElement.field_path === 'Settings[1]' &&
+  read(asset(() => cat(int(2), empty, int(2)), { array: true })).field_path === 'Settings[1]',
+  'cursor and validation errors identify the array element');
 t.assert(badElement.reason === 'invalid_property_bag', 'truncated final element');
 const keyBag = read(asset(({ name, stream }) => cat(int(1), int(1), int(0), guid(9), name('Distances'), byte(3),
   byte(1), byte(3), int(0), Buffer.alloc(8), byte(7), int(0), sized(stream()))));

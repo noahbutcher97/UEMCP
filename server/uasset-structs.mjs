@@ -129,6 +129,7 @@ const MAX_BAG_DEPTH = 16;
 const BAG_VERSION = '7e154a13a349e2d53c844e8d319efe98';
 const CAMERA_VERSION = '27c22654b245314b1fed9b9b26b17f32';
 const BAG_TYPES = new Map([
+  ['InstancedPropertyBag', null],
   ['/Script/CoreUObject.InstancedPropertyBag', null],
   ['/Script/StructUtils.InstancedPropertyBag', null],
   ['/Script/GameplayCameras.InstancedOverridablePropertyBag', CAMERA_VERSION],
@@ -159,8 +160,11 @@ function readBagDescriptor(cur, names, opts, version) {
     const index = cur.readInt32();
     if (!index) return null;
     const ref = opts.resolve?.(index);
-    bagCheck(index < 0 ? opts.imports?.[-index - 1] : opts.exports?.[index - 1]);
-    return ref?.packagePath ?? index;
+    const entry = index < 0 ? opts.imports?.[-index - 1] : opts.exports?.[index - 1];
+    bagCheck(entry);
+    if (ref?.packagePath) return ref.packagePath;
+    const name = ref?.objectName ?? entry.objectName;
+    return index > 0 && opts.summary.packageName && name ? `${opts.summary.packageName}.${name}` : name ?? null;
   };
   const valueTypeObject = reference();
   const id = readFGuidBinary(cur);
@@ -199,7 +203,8 @@ function readBagDescriptor(cur, names, opts, version) {
 
 function readBagFields(cur, names, opts, descriptors) {
   const result = readTaggedPropertyStream(cur, cur.buf.length, names, opts);
-  bagCheck(result.terminated && !result.truncated);
+  bagCheck(result.terminated);
+  bagCheck(!result.truncated, PROPERTY_READ_REASON_GROUPS.parserCore.sizeBudgetExceeded);
   // Delta serialization may omit defaults. A saved field still needs a
   // descriptor, and each generated property has a single static slot.
   if (descriptors) {
@@ -215,7 +220,10 @@ function readPropertyBag(cur, path, names, opts, native) {
   try {
     return readBagBody(cur, path, names, opts, native);
   } catch (err) {
-    if (err instanceof PropertyReadError) throw err;
+    if (err instanceof PropertyReadError) {
+      err.issue.field_path ??= opts.fieldPath;
+      throw err;
+    }
     throw new PropertyReadError({ reason: STRUCT_LAYOUT_REASONS.invalidPropertyBag, field_path: opts.fieldPath });
   }
 }
@@ -234,7 +242,8 @@ function readBagBody(cur, path, names, opts, native) {
   const override = overrideKey ? versionOf(overrideKey) : -1;
   const layout = STRUCT_LAYOUT_REASONS.unsupportedPropertyBagLayout;
   const excluded = 0x200 | PKG_UNVERSIONED_PROPERTIES | PKG_FILTER_EDITOR_ONLY;
-  bagCheck(BAG_TYPES.has(path) && !opts.legacyPropertyTags && !(opts.summary?.packageFlags & excluded) && override <= 2, layout);
+  bagCheck(Boolean(opts.summary) && BAG_TYPES.has(path) && !opts.legacyPropertyTags &&
+    !(opts.summary.packageFlags & excluded) && override <= 2, layout);
   const version = versionOf(BAG_VERSION);
   bagCheck(version <= 5, layout);
   if (overrideKey && override < 1) {
@@ -1238,7 +1247,7 @@ export function buildStructHandlers() {
   // Unqualified callers and older tags can use a leaf only while it is unique.
   for (const [path, handler] of [...handlers]) {
     const name = path.slice(path.lastIndexOf('.') + 1);
-    handlers.set(name, handlers.has(name) && !name.startsWith('PerPlatform') ? null : handler);
+    handlers.set(name, handlers.has(name) && handlers.get(name) !== handler && !name.startsWith('PerPlatform') ? null : handler);
   }
   return handlers;
 }

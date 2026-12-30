@@ -117,7 +117,7 @@ export function buildSyntheticPackage(spec) {
     out.exportOffset = at();
     if (asset) {
       w.i32(-1).zeros(12).push(fnameBytes(asset.name)).i32(0).i64(payload.length).i64(offsets.end ?? 0);
-      w.zeros(28).i32(1).i32(0).i32(-1).zeros(16).i64(0).i64(payload.length);
+      w.zeros(24).i32(1).i32(0).i32(-1).zeros(16).i64(0).i64(payload.length);
     }
     out.end = at();
     return { bytes: w.toBuffer(), ...out };
