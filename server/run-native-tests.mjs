@@ -26,10 +26,11 @@ import { configureFailureEvidence, prepareFailureEvidence, recordNativeFailure, 
 import { isCliEntry } from './cli-entry.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const DEFAULT_OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
 export function parseRunnerArgs(argv) {
-  const out = { profile: null, testProfile: null, target: null, uproject: null, engineRoot: null, filter: 'UEMCP', timeoutMs: DEFAULT_TIMEOUT_MS, reportDir: null, dryRun: false, help: false, extraArgs: [] };
+  const out = { profile: null, testProfile: null, target: null, uproject: null, engineRoot: null, filter: 'UEMCP', timeoutMs: DEFAULT_TIMEOUT_MS, outputLimitBytes: null, reportDir: null, dryRun: false, help: false, extraArgs: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--profile') out.profile = argv[++i];
@@ -43,6 +44,14 @@ export function parseRunnerArgs(argv) {
     else if (a === '--engine-root') out.engineRoot = argv[++i];
     else if (a === '--filter') out.filter = argv[++i];
     else if (a === '--timeout-ms') out.timeoutMs = parseInt(argv[++i], 10);
+    else if (a === '--output-limit-bytes') {
+      const value = argv[++i];
+      const n = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < 1) {
+        throw new Error('--output-limit-bytes requires a positive safe integer');
+      }
+      out.outputLimitBytes = n;
+    }
     else if (a === '--report-dir') out.reportDir = argv[++i];
     else if (a === '--failure-evidence-dir') {
       const value = argv[++i];
@@ -225,10 +234,10 @@ export function nativePortAvailable(port = 55558) {
   });
 }
 
-export async function main(argv, { runner = createProcessRunner({ defaultOutputLimitBytes: 8 * 1024 * 1024 }), env = process.env, listEditors = listEditorProcesses, portAvailable = nativePortAvailable } = {}) {
+export async function main(argv, { runner = createProcessRunner({ defaultOutputLimitBytes: DEFAULT_OUTPUT_LIMIT_BYTES }), env = process.env, listEditors = listEditorProcesses, portAvailable = nativePortAvailable } = {}) {
   const args = parseRunnerArgs(argv);
   if (args.help) {
-    console.log('Usage: run-native-tests.bat [--profile <name>] [--test-profile <name>] [--target <alias>] [--uproject <path>] [--engine-root <path>] [--filter <prefix>] [--timeout-ms <n>] [--report-dir <dir>] [--failure-evidence-dir <new-private-dir>] [--dry-run] [--extra-arg <value>]...');
+    console.log('Usage: run-native-tests.bat [--profile <name>] [--test-profile <name>] [--target <alias>] [--uproject <path>] [--engine-root <path>] [--filter <prefix>] [--timeout-ms <n>] [--output-limit-bytes <n>] [--report-dir <dir>] [--failure-evidence-dir <new-private-dir>] [--dry-run] [--extra-arg <value>]...');
     return 0;
   }
   const testProfile = args.testProfile ? loadTestProfile(args.testProfile) : null;
@@ -353,10 +362,20 @@ export async function main(argv, { runner = createProcessRunner({ defaultOutputL
     // process-runner: run(executable, args, { cwd, env, timeoutMs, outputLimitBytes, stdin })
     // resolves { status: 'exited' | 'timed_out' | 'spawn_failed' | ..., exitCode, signal, stdout, stderr }.
     // executable and cwd must be absolute paths.
-    result = await runner.run(command.file, command.args, { timeoutMs: args.timeoutMs, cwd: dirname(uprojectPath) });
+    result = await runner.run(command.file, command.args, {
+      timeoutMs: args.timeoutMs,
+      cwd: dirname(uprojectPath),
+      ...(args.outputLimitBytes !== null ? { outputLimitBytes: args.outputLimitBytes } : {}),
+    });
     console.log(`Editor ${result.status}, exit ${result.exitCode ?? 'null'}, after ${Math.round((Date.now() - started) / 1000)}s`);
     if (result.status === 'timed_out') { console.error(`[ERROR] timed out after ${args.timeoutMs}ms; process tree killed`); return finish(3, ['editor timed out']); }
     if (result.status === 'spawn_failed') { console.error(`[ERROR] could not start ${command.file}: ${result.stderr}`); return finish(2, ['editor spawn failed']); }
+
+    if (result.status === 'output_limit') {
+      const limit = args.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT_BYTES;
+      console.error(`[ERROR] output_limit: editor output exceeded ${limit} bytes per stream. Raise the limit with --output-limit-bytes <n>.`);
+      return finish(1, ['editor output limit exceeded']);
+    }
 
     try { parsed = loadReport(indexPath, started); }
     catch (e) {

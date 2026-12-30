@@ -1,9 +1,38 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { configureProjectPorts, setIniPort } from './configure-project-ports.mjs';
+import net from 'node:net';
+import { AUTO_PORT_MIN, AUTO_PORT_MAX, configureProjectPorts as configure, setIniPort } from './configure-project-ports.mjs';
 import { readProjectTransport, iniPort } from './project-transport.mjs';
 import { TestRunner, createCanonicalScratchRoot, cleanupCanonicalScratchRoot } from './test-helpers.mjs';
+function configureProjectPorts(options, dependencies) {
+  return configure(options, { netsh: null, ...dependencies });
+}
+
+async function bindFreePort(start, end) {
+  for (let port = start; port <= end; port++) {
+    const server = net.createServer();
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      return server;
+    } catch (error) {
+      if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+    }
+  }
+  throw new Error('No free loopback port for test');
+}
+
+function checkAutomatic(ports) {
+  for (const port of Object.values(ports)) {
+    assert(port >= 41000 && port <= 46999);
+    assert(port < 49152);
+    assert(![55558, 30010].includes(port));
+  }
+}
+
 const t = new TestRunner('Project port setup');
 const prefix = 'uemcp-port-setup-'; const scratch = createCanonicalScratchRoot(prefix);
 let seq = 0;
@@ -30,9 +59,65 @@ try {
     const f = fixture(); const a = f.projects[0];
     const result = await configureProjectPorts({ uprojectPath: a.uprojectPath, targetsPath: f.targetsPath });
     assert.deepEqual(readProjectTransport(a.projectRoot).ports, result.ports);
+    checkAutomatic(result.ports);
     assert.notEqual(result.ports.tcpPortCustom, result.ports.rcPort);
     assert.match(readFileSync(join(a.projectRoot, 'Config/DefaultRemoteControl.ini'), 'utf8'), /Value=keep/);
     const registry = JSON.parse(readFileSync(f.targetsPath)); assert.equal(registry.retained, true); assert.deepEqual(registry.profiles.curated, []);
+  });
+  await check('both Windows families contribute dynamic and excluded ranges across wraparound', async () => {
+    const { projects: [a], targetsPath } = fixture();
+    const outputs = {
+      'int ipv4 show dynamicport tcp': 'Start Port : 46998\r\nNumber of Ports : 2\r\n',
+      'int ipv4 show excludedportrange protocol=tcp': ' 41000   41001 *\r\n',
+      'int ipv6 show dynamicport tcp': 'Start Port : 41002\nNumber of Ports : 2',
+      'int ipv6 show excludedportrange protocol=tcp': ' 41004   41005',
+    };
+    const queries = [];
+    const result = await configureProjectPorts({ uprojectPath: a.uprojectPath, targetsPath }, {
+      randomOffset: size => size - 2,
+      netsh(args) {
+        queries.push(args.join(' '));
+        return outputs[args.join(' ')];
+      },
+    });
+    assert.deepEqual(queries.sort(), Object.keys(outputs).sort());
+    checkAutomatic(result.ports);
+    assert(Object.values(result.ports).every(port => port >= 41006 && port < 46998));
+  });
+  await check('a fully excluded range fails before writing settings', async () => {
+    const { projects: [a], targetsPath } = fixture();
+    await assert.rejects(configureProjectPorts({ uprojectPath: a.uprojectPath, targetsPath }, {
+      netsh: args => args.includes('excludedportrange') ? '41000 46999 *' : '',
+    }), /No unassigned transport port available/);
+    assert.equal(existsSync(join(a.projectRoot, 'Config/DefaultUEMCP.ini')), false);
+  });
+  await check('failed Windows queries fall back and skip an occupied first candidate', async () => {
+    const { projects: [a], targetsPath } = fixture();
+    const occupied = await bindFreePort(AUTO_PORT_MIN, AUTO_PORT_MAX);
+    try {
+      const first = occupied.address().port;
+      const result = await configureProjectPorts({ uprojectPath: a.uprojectPath, targetsPath }, {
+        randomOffset: () => first - AUTO_PORT_MIN,
+        netsh: () => { throw new Error('query failed'); },
+      });
+      checkAutomatic(result.ports);
+      assert(!Object.values(result.ports).includes(first));
+    } finally {
+      occupied.close();
+    }
+  });
+  await check('explicit ports outside the automatic range persist on repeat setup', async () => {
+    const { projects: [a], targetsPath } = fixture();
+    const opts = { uprojectPath: a.uprojectPath, targetsPath };
+    const tcp = await bindFreePort(39001, 39999);
+    const tcpPort = tcp.address().port;
+    await new Promise(resolve => tcp.close(resolve));
+    const http = await bindFreePort(40000, 40999);
+    const pair = { tcpPort, httpPort: http.address().port };
+    await new Promise(resolve => http.close(resolve));
+    const result = await configureProjectPorts({ ...opts, ...pair });
+    assert.deepEqual(result.ports, { tcpPortCustom: pair.tcpPort, rcPort: pair.httpPort });
+    assert.deepEqual((await configureProjectPorts(opts)).ports, result.ports);
   });
   await check('repeated setup preserves ports and file bytes', async () => {
     const f = fixture(), a = f.projects[0]; const opts = { uprojectPath: a.uprojectPath, targetsPath: f.targetsPath };
