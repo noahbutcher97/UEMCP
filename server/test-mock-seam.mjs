@@ -761,7 +761,7 @@ console.log('\n── Test 22c: C++ framed response uses send-all loop ──');
   t.assert(source.includes('if (SocketSubsystem == nullptr)'),
     'SendAll guards the socket-subsystem error path');
   t.assert(source.includes('constexpr double ResponseSendTimeoutSec = 10.0;')
-    && source.includes('SendAll(ClientSocket, Framed, ResponseSendTimeoutSec)'),
+    && source.includes('SendAll(ClientSocket, Framed, ResponseSendTimeoutSec, bRunning)'),
   'framed TCP responses use the distinct 10-second SendAll timeout');
   t.assert((source.match(/event=tcp_send_failure/g) ?? []).length === 1
     && source.includes('SocketSubsystem->GetSocketError(Error)'),

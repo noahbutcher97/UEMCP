@@ -200,6 +200,7 @@ function errorShape(err) {
   return {
     code: err.code || err.name || null,
     nativeCode: err.code || err.nativeCode || null,
+    ...(err.liveness && { liveness: err.liveness }),
     message: String(err.message || err).slice(0, 200),
   };
 }

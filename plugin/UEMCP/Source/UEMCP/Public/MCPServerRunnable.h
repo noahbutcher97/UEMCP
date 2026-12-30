@@ -5,7 +5,10 @@
 #include "HAL/Runnable.h"
 #include "HAL/ThreadSafeBool.h"
 
+namespace UEMCP { class FMCPCommandRegistry; }
+class FRunnableThread;
 class FSocket;
+class FJsonObject;
 
 /**
  * TCP accept loop for UEMCP on port 55558.
@@ -17,7 +20,7 @@ class FSocket;
  *      idle/total receive deadlines.
  *   3. Dispatch valid 'type' + 'params' only from a complete intake result.
  *   4. Serialize and send one strict UTF-8, Content-Length-framed response.
- *   5. Close the client socket and return to the accept loop.
+ *   5. Close the client socket on its owning thread. Only the FIFO worker waits for dispatch.
  *
  * Rejected active requests attempt a structured error response.
  * Peer close, receive failure, and server shutdown do not attempt a response.
@@ -26,7 +29,8 @@ class FSocket;
 class FMCPServerRunnable : public FRunnable
 {
 public:
-	explicit FMCPServerRunnable(FSocket* InListenerSocket);
+	explicit FMCPServerRunnable(FSocket* InListenerSocket, int32 InTcpPort = 55558, uint32 InProcessId = 0,
+		const UEMCP::FMCPCommandRegistry* InRegistry = nullptr);
 	virtual ~FMCPServerRunnable() override;
 
 	// FRunnable
@@ -36,6 +40,15 @@ public:
 	virtual void Exit() override;
 
 private:
+	struct FDispatchWorker;
+	TUniquePtr<FDispatchWorker> Worker;
+	TUniquePtr<FRunnableThread> DispatchThread;
+	const UEMCP::FMCPCommandRegistry& Registry;
+	const int32 TcpPort;
+	const uint32 ProcessId;
+	const double StartedAt;
+	TSharedPtr<FJsonObject> Liveness() const;
+	void SendResponse(FSocket* ClientSocket, const TSharedPtr<FJsonObject>& ResponseJson);
 	void ServeOneConnection(FSocket* ClientSocket, double AcceptedAtSeconds);
 
 	FSocket* ListenerSocket = nullptr;

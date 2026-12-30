@@ -465,6 +465,17 @@ async function startTcpServer(onConnection) {
   };
 }
 
+// These races exercise the command socket only. End the diagnostic probe
+// immediately so it cannot consume another command timeout.
+function startCommandOnlyServer(onCommand) {
+  let accepted = false;
+  return startTcpServer((socket) => {
+    if (accepted) return socket.destroy();
+    accepted = true;
+    return onCommand(socket);
+  });
+}
+
 async function writeChunks(socket, chunks, { delayMs = 0, end = true } = {}) {
   for (const chunk of chunks) {
     if (socket.destroyed) return;
@@ -2246,7 +2257,7 @@ const lifecycleFailures = [];
 
 {
   const timeoutMs = 120;
-  const fixture = await startTcpServer((socket) => {
+  const fixture = await startCommandOnlyServer((socket) => {
     socket.once('data', () => {
       socket.write('{');
       const interval = setInterval(() => {
@@ -2334,7 +2345,7 @@ const lifecycleFailures = [];
       const type = `absolute_terminal_race_${iteration}`;
       let serverSocket = null;
       let trickleInterval = null;
-      const fixture = await startTcpServer((socket) => {
+      const fixture = await startCommandOnlyServer((socket) => {
         serverSocket = socket;
         socket.once('data', () => {
           socket.write('{');
@@ -2353,6 +2364,7 @@ const lifecycleFailures = [];
       let timeoutError;
       try {
         await withClientSocketIntercept(fixture.port, (socket) => {
+          if (clientSocket !== null) return socket;
           clientSocket = socket;
           clientClosePromise = new Promise((resolve) => socket.once('close', resolve));
           waitForDeferredDestroy = deferSocketDestroy(socket, 45);
@@ -2466,7 +2478,7 @@ const lifecycleFailures = [];
   const type = 'late_error_after_timeout_cleanup';
   const warnings = [];
   const onWarning = (warning) => warnings.push(warning);
-  const fixture = await startTcpServer((socket) => {
+  const fixture = await startCommandOnlyServer((socket) => {
     socket.once('data', () => {});
   });
   process.on('warning', onWarning);
@@ -2478,6 +2490,7 @@ const lifecycleFailures = [];
   let lateEmitError = null;
   try {
     await withClientSocketIntercept(fixture.port, (socket) => {
+      if (clientSocket !== null) return socket;
       clientSocket = socket;
       clientClosePromise = new Promise((resolve) => socket.once('close', resolve));
       waitForDeferredDestroy = deferSocketDestroy(socket, 50);
@@ -3512,7 +3525,7 @@ runner.assert(readOneRequestSource.includes('Result = BuildRequestReadResult(')
   'source guard: production read path delegates result mapping to the invariant-owning builder');
 
 runner.assert(nativeRunnableSource.includes('constexpr double ResponseSendTimeoutSec = 10.0;')
-  && nativeRunnableSource.includes('SendAll(ClientSocket, Framed, ResponseSendTimeoutSec)')
+  && nativeRunnableSource.includes('SendAll(ClientSocket, Framed, ResponseSendTimeoutSec, bRunning)')
   && !nativeRunnableSource.includes('PerConnectionTimeoutSec'),
   'source guard: response sending owns a distinct 10-second timeout constant');
 runner.assert(nativePolicyHeader.includes('inline constexpr int32 MaxHeaderBytes = 512;')

@@ -204,7 +204,7 @@ const transportNames = transportProfile.suites[0].cases;
 const transportReport = { tests: transportNames.map(fullTestPath => ({ fullTestPath, state: 'Success' })) };
 for (const name of transportNames) {
   const missing = parseAutomationReport({ tests: transportReport.tests.filter(test => test.fullTestPath !== name) });
-  t.assert(reportExitCode(missing, { expectedNames: transportNames }) === 1, `transport rejects omission of ${name} despite six passing cases`);
+  t.assert(reportExitCode(missing, { expectedNames: transportNames }) === 1, `transport rejects omission of ${name} despite the other passing cases`);
 }
 
 const blueprintProfile = loadTestProfile('native-blueprint');
@@ -328,7 +328,7 @@ try {
     if (label === 'complete') {
       const resourcePath = transportProfile.fixturePaths[0];
       const resourceHash = sha256(readFileSync(join(here, '..', resourcePath)));
-      t.assert(transportEvidence.fixtureIdentity.files.length === 1 && transportEvidence.fixtureIdentity.files[0].path === resourcePath && transportEvidence.fixtureIdentity.files[0].sha256 === resourceHash && JSON.stringify(transportEvidence.suites[0].cases.map(test => test.name)) === JSON.stringify(transportNames), 'transport runner retains exact seven names and raw shared-resource hash');
+      t.assert(transportEvidence.fixtureIdentity.files.length === 1 && transportEvidence.fixtureIdentity.files[0].path === resourcePath && transportEvidence.fixtureIdentity.files[0].sha256 === resourceHash && JSON.stringify(transportEvidence.suites[0].cases.map(test => test.name)) === JSON.stringify(transportNames), 'transport runner retains exact transport names and raw shared-resource hash');
     }
   }
   for (const [label, tests, editorExit, expected, problem] of [

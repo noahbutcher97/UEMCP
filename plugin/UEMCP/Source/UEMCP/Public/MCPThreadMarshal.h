@@ -7,7 +7,7 @@
 /**
  * Game-thread marshaling for the TCP:55558 dispatch path.
  *
- * `FMCPServerRunnable` runs on a dedicated socket thread (FRunnable). Every
+ * `FMCPServerRunnable` owns a serialized socket dispatch worker. Every
  * registered handler is invoked from that thread via `FMCPCommandRegistry::Dispatch`.
  * Most handlers touch APIs that are documented or known game-thread-only:
  *   - `GEditor->*`            (PIE start/stop, viewport, selection)

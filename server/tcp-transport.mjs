@@ -90,6 +90,18 @@ export class TcpTransportError extends Error {
     this.code = code;
     this.details = safe;
   }
+
+  attachLiveness(probe) {
+    this.liveness = probe;
+    const messages = {
+      alive_game_thread_busy: `Listener answered, game thread busy (${probe.in_flight_command}, ${Math.round(probe.in_flight_ms)} ms, ${probe.queued_commands} queued).`,
+      alive_editor_closing: 'Listener answered, editor closing.',
+      alive_game_thread_idle: 'Listener answered, game thread idle at probe time.',
+      unsupported_plugin: 'This plugin does not support the liveness probe.',
+      unresponsive: `Listener probe failed (${probe.error_code}).`,
+    };
+    this.message += ' ' + messages[probe.classification];
+  }
 }
 
 export function encodeTcpRequest(
