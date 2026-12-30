@@ -34,6 +34,9 @@ export const PROPERTY_READ_REASON_GROUPS = deepFreeze({
     taggedStructTerminatorMissing: 'tagged_struct_terminator_missing',
   },
   structLayouts: {
+    invalidPropertyBag: 'invalid_property_bag',
+    unsupportedPropertyBagLayout: 'unsupported_property_bag_layout',
+    propertyBagLimit: 'property_bag_limit',
     invalidInstanceSpan: 'invalid_instance_span',
     bodyInstanceNativeLayoutUnknown: 'body_instance_native_layout_unknown',
   },

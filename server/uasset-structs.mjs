@@ -26,7 +26,8 @@
 //   - FSoftObjectPath: FName (UE 5.1+ asset path) + FString (sub-path)
 
 import {
-  Cursor, readFNameAtCursor, readLegacyPropertyTag, readTaggedPropertyStream, readTextPropertyValue,
+  Cursor, PKG_UNVERSIONED_PROPERTIES, PKG_FILTER_EDITOR_ONLY,
+  readFNameAtCursor, readLegacyPropertyTag, readTaggedPropertyStream, readTextPropertyValue,
   readEdGraphPinType, serializedStructPath, SOFT_REFERENCE_PROPERTY_TYPES, UE4_INNER_ARRAY_TAG_INFO, UE5_LARGE_WORLD_COORDINATES,
 } from './uasset-parser.mjs';
 import { PROPERTY_READ_REASON_GROUPS, PropertyReadError } from './property-read-contract.mjs';
@@ -38,7 +39,7 @@ const TAGGED_STREAM_STATE = Symbol('taggedStreamState');
 const INSTANCE_VERSION = 'aa1c1ee25e4247afd46abf89bba8444c';
 export function supportsInstancedStructLayout(summary) {
   return summary?.fileVersionUE5 === 1018 && summary.customVersions?.some(row =>
-    row.key === INSTANCE_VERSION && row.version === 0) && !(summary.packageFlags & (0x200 | 0x2000 | 0x80000000));
+    row.key === INSTANCE_VERSION && row.version === 0) && !(summary.packageFlags & (0x200 | PKG_UNVERSIONED_PROPERTIES | PKG_FILTER_EDITOR_ONLY));
 }
 const INSTANCE_TAGGED_TYPES = new Set([
   '/Script/CoreUObject.DirectoryPath', '/Script/CoreUObject.FilePath',
@@ -113,6 +114,189 @@ function handleInstancedStruct(cur, tag, names, opts) {
     const value = readInstance(bounded, names, opts);
     if (bounded.remaining()) throw new Error('Trailing instanced struct bytes');
     return value;
+  });
+}
+
+// UE 5.8 PropertyBag.cpp, FInstancedPropertyBag::Serialize. The native tag
+// wraps an archive bool (uint32), descriptor array and int32-sized tagged
+// UPropertyBag, with no struct import. Only pre-v1 saves prefix a byte
+// (0 omits the size, 1 includes it). No serialization flags byte follows.
+// OverridablePropertyBag.cpp: before FixSerializer the entire body is tagged.
+// From v1 the base is followed by TArray<FGuid>, even when bHasData is false.
+// Custom version keys and IDs use the parser's on-disk little-endian words.
+const MAX_BAG_BYTES = 1024 * 1024;
+const MAX_BAG_DEPTH = 16;
+const BAG_VERSION = '7e154a13a349e2d53c844e8d319efe98';
+const CAMERA_VERSION = '27c22654b245314b1fed9b9b26b17f32';
+const BAG_TYPES = new Map([
+  ['InstancedPropertyBag', null],
+  ['/Script/CoreUObject.InstancedPropertyBag', null],
+  ['/Script/StructUtils.InstancedPropertyBag', null],
+  ['/Script/GameplayCameras.InstancedOverridablePropertyBag', CAMERA_VERSION],
+]);
+const BAG_VALUES = ['None', 'Bool', 'Byte', 'Int32', 'Int64', 'Float', 'Double', 'Name',
+  'String', 'Text', 'Enum', 'Struct', 'Object', 'SoftObject', 'Class', 'SoftClass',
+  'Int8', 'Int16', 'UInt16', 'UInt32', 'UInt64'];
+const BAG_CONTAINERS = ['None', 'Array', 'Set', 'Map'];
+
+function bagCheck(valid, reason = STRUCT_LAYOUT_REASONS.invalidPropertyBag) {
+  if (!valid) throw new PropertyReadError({ reason });
+}
+
+function bagCount(cur) {
+  const count = cur.readInt32();
+  bagCheck(count >= 0 && count <= INT_MAX_ELEMENTS);
+  return count;
+}
+
+function bagBool(cur) {
+  const word = cur.readUInt32();
+  bagCheck(word <= 1);
+  return word === 1;
+}
+
+function readBagDescriptor(cur, names, opts, version) {
+  const reference = () => {
+    const index = cur.readInt32();
+    if (!index) return null;
+    const ref = opts.resolve?.(index);
+    const entry = index < 0 ? opts.imports?.[-index - 1] : opts.exports?.[index - 1];
+    bagCheck(entry);
+    if (ref?.packagePath) return ref.packagePath;
+    const name = ref?.objectName ?? entry.objectName;
+    return index > 0 && opts.summary.packageName && name ? `${opts.summary.packageName}.${name}` : name ?? null;
+  };
+  const valueTypeObject = reference();
+  const id = readFGuidBinary(cur);
+  const name = readKnownFName(cur, names);
+  const valueType = BAG_VALUES[cur.readUInt8()];
+  bagCheck(valueType && valueType !== 'None' && name !== 'None');
+  // v1 used one enum. v2 uses a uint8 count and at most two container
+  // enums. v3 adds MetaClass inside the optional metadata block (UE 5.6).
+  // v4 appends uint64 flags and v5 appends the map key type and import.
+  const containerTypes = [];
+  const depth = version >= 2 ? cur.readUInt8() : Number(version === 1);
+  bagCheck(depth <= 2);
+  for (let i = 0; i < depth; i++) {
+    const type = BAG_CONTAINERS[cur.readUInt8()];
+    if (version === 1 && type === 'None') continue;
+    bagCheck(type && type !== 'None' && (type !== 'Map' || version >= 5));
+    containerTypes.push(type);
+  }
+  const desc = { name, id, value_type: valueType, container_types: containerTypes, value_type_object: valueTypeObject };
+  if (bagBool(cur)) {
+    const count = bagCount(cur);
+    desc.metadata = [];
+    for (let i = 0; i < count; i++) {
+      desc.metadata.push({ key: readKnownFName(cur, names), value: cur.readFString() });
+    }
+    if (version >= 3) desc.meta_class = reference();
+  }
+  if (version >= 4) desc.property_flags = cur.readBytes(8).readBigUInt64LE().toString();
+  if (version >= 5) {
+    desc.key_type = BAG_VALUES[cur.readUInt8()];
+    bagCheck(desc.key_type);
+    desc.key_type_object = reference();
+  }
+  return desc;
+}
+
+function readBagFields(cur, names, opts, descriptors) {
+  const result = readTaggedPropertyStream(cur, cur.buf.length, names, opts);
+  bagCheck(result.terminated);
+  bagCheck(!result.truncated, PROPERTY_READ_REASON_GROUPS.parserCore.sizeBudgetExceeded);
+  // Delta serialization may omit defaults. A saved field still needs a
+  // descriptor, and each generated property has a single static slot.
+  if (descriptors) {
+    const keys = new Set(descriptors.map(desc => desc.name));
+    const saved = Object.keys(result.properties);
+    bagCheck(keys.size === descriptors.length && saved.length === result.propertyCount &&
+      saved.every(name => keys.has(name)));
+  }
+  return { values: result.properties, ...(result.unsupported.length ? { issues: result.unsupported } : {}) };
+}
+
+function readPropertyBag(cur, path, names, opts, native) {
+  try {
+    return readBagBody(cur, path, names, opts, native);
+  } catch (err) {
+    if (err instanceof PropertyReadError) {
+      err.issue.field_path ??= opts.fieldPath;
+      throw err;
+    }
+    throw new PropertyReadError({ reason: STRUCT_LAYOUT_REASONS.invalidPropertyBag, field_path: opts.fieldPath });
+  }
+}
+
+function readBagBody(cur, path, names, opts, native) {
+  const depth = opts.bagDepth ?? 0;
+  bagCheck(depth < MAX_BAG_DEPTH, STRUCT_LAYOUT_REASONS.propertyBagLimit);
+  const nested = { ...opts, bagDepth: depth + 1 };
+  const versionOf = key => {
+    const entries = opts.summary?.customVersions?.filter(row => row.key === key) ?? [];
+    bagCheck(entries.length <= 1 && entries.every(row => Number.isInteger(row.version) && row.version >= 0),
+      STRUCT_LAYOUT_REASONS.unsupportedPropertyBagLayout);
+    return entries[0]?.version ?? -1;
+  };
+  const overrideKey = BAG_TYPES.get(path);
+  const override = overrideKey ? versionOf(overrideKey) : -1;
+  const layout = STRUCT_LAYOUT_REASONS.unsupportedPropertyBagLayout;
+  const excluded = 0x200 | PKG_UNVERSIONED_PROPERTIES | PKG_FILTER_EDITOR_ONLY;
+  bagCheck(Boolean(opts.summary) && BAG_TYPES.has(path) && !opts.legacyPropertyTags &&
+    !(opts.summary.packageFlags & excluded) && override <= 2, layout);
+  const version = versionOf(BAG_VERSION);
+  bagCheck(version <= 5, layout);
+  if (overrideKey && override < 1) {
+    const tagged = readBagFields(cur, names, nested);
+    const ids = tagged.values.OverridenPropertyIDs ?? [];
+    bagCheck(Array.isArray(ids) && ids.every(id => /^[0-9a-f]{32}$/i.test(id)));
+    return withBagOverrides(tagged, ids);
+  }
+  bagCheck(native, layout);
+  const format = version < 1 ? cur.readUInt8() : 1;
+  bagCheck(format <= 1, layout);
+  const descriptors = [];
+  let fields = { values: {} };
+  if (bagBool(cur)) {
+    const count = bagCount(cur);
+    const start = cur.tell();
+    for (let i = 0; i < count; i++) {
+      descriptors.push(readBagDescriptor(cur, names, opts, version));
+      bagCheck(cur.tell() - start <= MAX_BAG_BYTES, STRUCT_LAYOUT_REASONS.propertyBagLimit);
+    }
+    if (format === 1) {
+      const size = cur.readInt32();
+      bagCheck(size >= 0 && size <= cur.remaining());
+      bagCheck(size <= MAX_BAG_BYTES, STRUCT_LAYOUT_REASONS.propertyBagLimit);
+      const payload = new Cursor(cur.readBytes(size));
+      if (size || count) fields = readBagFields(payload, names, nested, descriptors);
+      bagCheck(!payload.remaining());
+    } else {
+      fields = readBagFields(cur, names, nested, descriptors);
+    }
+  }
+  const bag = { descriptors, ...fields };
+  if (overrideKey) {
+    const count = bagCount(cur);
+    bagCheck(count * 16 <= cur.remaining());
+    const ids = Array.from({ length: count }, () => readFGuidBinary(cur));
+    return withBagOverrides(bag, ids);
+  }
+  return bag;
+}
+
+function withBagOverrides(bag, ids) {
+  const overridden = new Set(ids);
+  const names = (bag.descriptors ?? []).filter(desc => overridden.has(desc.id)).map(desc => desc.name);
+  return { ...bag, overridden_property_ids: ids, overridden_property_names: names };
+}
+
+function handlePropertyBag(cur, tag, names, opts) {
+  const path = serializedStructPath(tag.typeParams[0]);
+  return withBoundedContainerCursor(cur, tag, bounded => {
+    const bag = readPropertyBag(bounded, path, names, opts, Boolean(tag.flags & HAS_BINARY_NATIVE));
+    bagCheck(!bounded.remaining());
+    return bag;
   });
 }
 
@@ -286,6 +470,11 @@ function elementReaders(typeNode, tag, names, opts) {
   }
   if (type !== 'StructProperty') return [];
   const structType = typeNode.params?.[0];
+  const path = serializedStructPath(structType);
+  if (BAG_TYPES.has(path)) {
+    // Container tags describe the collection. Native bag elements delimit themselves.
+    return [(cur, suffix) => readPropertyBag(cur, path, names, { ...opts, fieldPath: opts.fieldPath + suffix }, true)];
+  }
   if (isInstanceType(structType)) {
     if (!supportsInstancedStructLayout(opts.summary)) {
       return [() => ({ __unsupported__: true, reason: 'unsupported_instance_layout' })];
@@ -1009,6 +1198,7 @@ const readFrameRate = cur => ({ numerator: cur.readInt32(), denominator: cur.rea
  */
 export function buildStructHandlers() {
   const handlers = new Map([
+    ...Array.from(BAG_TYPES.keys(), path => [path, handlePropertyBag]),
     ['/Script/CoreUObject.InstancedStruct', handleInstancedStruct],
     ['/Script/CoreUObject.Vector', handleFVector],
     ['/Script/CoreUObject.Vector2D', handleFVector2D],
@@ -1057,7 +1247,7 @@ export function buildStructHandlers() {
   // Unqualified callers and older tags can use a leaf only while it is unique.
   for (const [path, handler] of [...handlers]) {
     const name = path.slice(path.lastIndexOf('.') + 1);
-    handlers.set(name, handlers.has(name) && !name.startsWith('PerPlatform') ? null : handler);
+    handlers.set(name, handlers.has(name) && handlers.get(name) !== handler && !name.startsWith('PerPlatform') ? null : handler);
   }
   return handlers;
 }
