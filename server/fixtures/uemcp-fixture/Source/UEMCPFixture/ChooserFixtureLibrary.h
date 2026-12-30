@@ -6,6 +6,11 @@
 #else
 #include "InstancedStruct.h"
 #endif
+#if __has_include("StructUtils/PropertyBag.h")
+#include "StructUtils/PropertyBag.h"
+#else
+#include "PropertyBag.h"
+#endif
 #include "ChooserFixtureLibrary.generated.h"
 
 UENUM(BlueprintType)
@@ -60,6 +65,20 @@ public:
 	FUEMCPFixturePayload Payload;
 };
 
+// Arrays keep an empty bag in the saved package. A plain property could be left out as unchanged.
+UCLASS(BlueprintType)
+class UUEMCPFixtureBagAsset : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, Category = "Fixture")
+	TArray<FInstancedPropertyBag> Bags;
+
+	UPROPERTY(EditAnywhere, Category = "Fixture")
+	TArray<FInstancedStruct> CameraReferences;
+};
+
 // Test-only author and independent UE evaluator for an owned editor fixture.
 UCLASS()
 class UChooserFixtureLibrary : public UBlueprintFunctionLibrary
@@ -77,6 +96,13 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Fixture")
 	static bool CreateInstancedStructFixture();
+
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static bool CreatePropertyBagFixture();
+
+	// Unreal's own reading of the saved bags, as JSON. Empty when the asset cannot be read.
+	UFUNCTION(BlueprintCallable, Category = "Fixture")
+	static FString ReadPropertyBagFixture();
 
 	UFUNCTION(BlueprintCallable, Category = "Fixture")
 	static bool SwapChooserFixtureResults();

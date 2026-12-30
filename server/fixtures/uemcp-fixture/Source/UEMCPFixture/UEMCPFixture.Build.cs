@@ -12,7 +12,7 @@ public class UEMCPFixture : ModuleRules
 		}
 		if (Target.bBuildEditor && Target.Version.MajorVersion == 5 && Target.Version.MinorVersion >= 8)
 		{
-			PrivateDependencyModuleNames.AddRange(new string[] { "Chooser", "AssetRegistry" });
+			PrivateDependencyModuleNames.AddRange(new string[] { "Chooser", "AssetRegistry", "GameplayCameras" });
 		}
 		if (Target.bBuildEditor)
 		{

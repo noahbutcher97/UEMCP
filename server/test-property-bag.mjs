@@ -15,7 +15,10 @@ const str = s => cat(int(s.length + 1), Buffer.from(s + '\0'));
 const versionKey = (...words) => cat(...words.map(n => int(n | 0)));
 const base = versionKey(0x134a157e, 0xd5e249a3, 0x8d4e843c, 0x98fe9e31);
 const camera = versionKey(0x5426c227, 0x4b3145b2, 0x9b9bed1f, 0x327fb126);
-const guid = n => cat(int(n), int(2), int(3), int(4));
+const guidWords = n => [n, 0xab12cd34, 0x3, 0xfe98dc76];
+const guid = n => versionKey(...guidWords(n));
+// The same ID as Unreal's FGuid::ToString prints it.
+const shownGuid = n => guidWords(n).map(word => word.toString(16).toUpperCase().padStart(8, '0')).join('');
 const empty = int(0);
 const sized = bytes => cat(int(bytes.length), bytes);
 const core = '/Script/CoreUObject';
@@ -97,13 +100,14 @@ t.assert(v?.PivotOffset.z === 3 && v.Facing.yaw === 20 && v.Tint.r === 1 && v.Ri
 t.assert(v?.Target.objectName === 'DA_TestBag' && v.Mode === 'Wide', 'object and enum');
 t.assert(isDeepStrictEqual(v?.Steps, [4, 6]) && decoded.descriptors[4].container_types[0] === 'Array', 'array and descriptor');
 t.assert(decoded.descriptors?.[3].value_type_object && !decoded.issues, 'descriptor reference and complete stream');
+t.assert(decoded.descriptors?.[0].id === shownGuid(1), 'property IDs print as Unreal prints them', decoded.descriptors?.[0].id);
 t.assert(read(asset(() => empty)).descriptors?.length === 0, 'uninitialized');
 t.assert(read(asset(({ bag }) => bag([]))).descriptors?.length === 0, 'initialized empty');
 t.assert(read(asset(() => cat(empty, int(0)), { kind: overridable })).overridden_property_ids?.length === 0, 'empty camera bag');
 for (const override of [1, 2]) {
   const result = read(asset(api => cat(fields(api), int(2), guid(2), guid(5)), { kind: overridable, override }));
   t.assert(result.values?.CameraDistance === 420 && isDeepStrictEqual(result.overridden_property_ids,
-    [guid(2).toString('hex'), guid(5).toString('hex')]) &&
+    [shownGuid(2), shownGuid(5)]) &&
     isDeepStrictEqual(result.overridden_property_names, ['EnableTracking', 'Steps']), 'override subset v' + override);
 }
 const old = read(asset(({ stream, tag, type }) => stream(tag('Distance', type('IntProperty'), int(8))),
@@ -134,7 +138,8 @@ for (const [label, data, options = {}, reason = 'invalid_property_bag'] of [
 const oldIds = read(asset(({ stream, tag, type, struct }) => stream(
   tag('OverridenPropertyIDs', type('ArrayProperty', struct(['Guid', core])), cat(int(1), guid(7)), 8)),
 { kind: overridable, override: 0, flags: 8 }));
-t.assert(oldIds.overridden_property_ids?.[0] === guid(7).toString('hex'), 'pre-fix saved ID array');
+t.assert(oldIds.overridden_property_ids?.[0] === shownGuid(7), 'pre-fix saved ID array');
+t.assert(oldIds.values?.OverridenPropertyIDs?.[0] === guid(7).toString('hex'), 'ordinary GUID properties keep file byte order');
 const legacy = read(asset(({ stream, type, tag, name }) => cat(byte(0), int(1), int(1), int(0), guid(1),
   name('Distance'), byte(3), int(0), stream(tag('Distance', type('IntProperty'), int(21)))), { version: 0 }));
 t.assert(legacy.values?.Distance === 21, 'initial unsized format');
@@ -142,6 +147,31 @@ const meta = read(asset(({ name, stream }) => cat(int(1), int(1), int(0), guid(2
   byte(0), int(1), int(1), name('Units'), str('cm'), int(0), Buffer.alloc(8, 255), byte(0), int(0), sized(stream()))));
 t.assert(meta.descriptors?.[0].metadata[0].value === 'cm' && meta.descriptors[0].property_flags === '18446744073709551615',
   'editor metadata, class and lossless flags');
+// A struct saved with every field at its default holds only the terminator.
+const defaultInstance = objectName => read(buildSyntheticPackage({
+  packageName: '/Game/DA_TestBag',
+  imports: [
+    { className: 'Class', classPackage: core, objectName: 'DataAsset' },
+    { className: 'Package', classPackage: core, objectName: cameras },
+    { className: 'ScriptStruct', classPackage: core, objectName, outer: 1 },
+  ],
+  engineMinor: 8,
+  customVersions: [[Buffer.from('aa1c1ee25e4247afd46abf89bba8444c', 'hex'), 0]],
+  asset: { name: 'DA_TestBag', body: name => {
+    const type = (text, ...params) => cat(name(text), int(params.length), ...params);
+    const tag = (key, tree, data, bits = 0) => cat(name(key), tree, int(data.length), byte(bits), data);
+    return cat(byte(0),
+      tag('Settings', type('StructProperty', type('InstancedStruct', type(core))), cat(int(-3), sized(name('None'))), 8),
+      tag('After', type('IntProperty'), int(37)), name('None'), int(0));
+  } },
+}));
+const cameraType = cameras + '.CameraRigAssetReference';
+const defaultReference = defaultInstance('CameraRigAssetReference');
+t.assert(isDeepStrictEqual(defaultReference, { type: cameraType, value: {} }),
+  'camera rig reference saved with every field at its default', JSON.stringify(defaultReference));
+const unknownInstance = defaultInstance('OtherReference');
+t.assert(unknownInstance.reason === 'unsupported_instance_type' && unknownInstance.instance_type === cameras + '.OtherReference',
+  'unknown instance without any field stays refused', JSON.stringify(unknownInstance));
 const nested = read(asset(({ bag, tag, struct, desc }) => {
   let data = empty;
   for (let i = 0; i < 17; i++) {
