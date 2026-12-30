@@ -49,6 +49,7 @@ const INSTANCE_TAGGED_TYPES = new Set([
   '/Script/Chooser.BoolColumn', '/Script/Chooser.BoolContextProperty',
   '/Script/Chooser.AssetChooser', '/Script/Chooser.SoftAssetChooser',
   '/Script/Chooser.NestedChooser', '/Script/Chooser.EvaluateChooser',
+  '/Script/GameplayCameras.CameraRigAssetReference',
 ]);
 
 const INSTANCE_BINARY_READERS = new Map([
@@ -125,7 +126,8 @@ function handleInstancedStruct(cur, tag, names, opts) {
 // (0 omits the size, 1 includes it). No serialization flags byte follows.
 // OverridablePropertyBag.cpp: before FixSerializer the entire body is tagged.
 // From v1 the base is followed by TArray<FGuid>, even when bHasData is false.
-// Custom version keys and IDs use the parser's on-disk little-endian words.
+// Custom version keys use the parser's on-disk little-endian words. Property IDs
+// are returned as Unreal prints them.
 const MAX_BAG_BYTES = 1024 * 1024;
 const MAX_BAG_DEPTH = 16;
 const BAG_VERSION = '7e154a13a349e2d53c844e8d319efe98';
@@ -169,7 +171,7 @@ function readBagDescriptor(cur, names, opts, version) {
     return index > 0 && opts.summary.packageName && name ? `${opts.summary.packageName}.${name}` : name ?? null;
   };
   const valueTypeObject = reference();
-  const id = readFGuidBinary(cur);
+  const id = printedGuid(readFGuidBinary(cur));
   const name = readKnownFName(cur, names);
   const valueType = BAG_VALUES[cur.readUInt8()];
   bagCheck(valueType && valueType !== 'None' && name !== 'None');
@@ -252,7 +254,7 @@ function readBagBody(cur, path, names, opts, native) {
     const tagged = readBagFields(cur, names, nested);
     const ids = tagged.values.OverridenPropertyIDs ?? [];
     bagCheck(Array.isArray(ids) && ids.every(id => /^[0-9a-f]{32}$/i.test(id)));
-    return withBagOverrides(tagged, ids);
+    return withBagOverrides(tagged, ids.map(printedGuid));
   }
   bagCheck(native, layout);
   const format = version < 1 ? cur.readUInt8() : 1;
@@ -281,10 +283,15 @@ function readBagBody(cur, path, names, opts, native) {
   if (overrideKey) {
     const count = bagCount(cur);
     bagCheck(count * 16 <= cur.remaining());
-    const ids = Array.from({ length: count }, () => readFGuidBinary(cur));
+    const ids = Array.from({ length: count }, () => printedGuid(readFGuidBinary(cur)));
     return withBagOverrides(bag, ids);
   }
   return bag;
+}
+
+// FGuid::ToString writes each 32-bit word most significant byte first.
+function printedGuid(fileOrderHex) {
+  return Buffer.from(fileOrderHex, 'hex').swap32().toString('hex').toUpperCase();
 }
 
 function withBagOverrides(bag, ids) {
