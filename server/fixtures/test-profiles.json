@@ -108,7 +108,7 @@
     },
     "native-transport": {
       "runner": "native",
-      "scope": "Seven existing native transport policy and decoder cases with their shared resource. Does not qualify live editor TCP, rendering, or the remaining native inventory.",
+      "scope": "Native transport policy, decoder and listener loopback cases with the shared resource. Does not qualify live editor TCP, rendering, or the remaining native inventory.",
       "capabilities": ["engine", "nullrhi"],
       "fixturePaths": ["plugin/UEMCP/Resources/Tests/tcp-transport-cases.json"],
       "suites": [{
@@ -120,7 +120,8 @@
           "UEMCP.Transport.RequestReadResultMapping",
           "UEMCP.Transport.FixtureSchema",
           "UEMCP.Transport.SharedFixtures",
-          "UEMCP.Transport.DecoderBoundaries"
+          "UEMCP.Transport.DecoderBoundaries",
+          "UEMCP.Transport.ListenerLivenessWhileGameThreadBlocked"
         ]
       }]
     },

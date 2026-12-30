@@ -145,9 +145,10 @@ node server/prepare-fixture-host.mjs --output-root $stage --validate
 node server/prepare-fixture-host.mjs --output-root $stage --native --test-profile native-smoke --timeout-ms 900000
 ```
 
-The `native-transport` profile selects the seven existing `UEMCP.Transport.*`
+The `native-transport` profile selects the eight `UEMCP.Transport.*`
 cases: ReceiveClassifier, ReceiveDeadlines, ReadOneRequestStopping,
-RequestReadResultMapping, FixtureSchema, SharedFixtures, and DecoderBoundaries.
+RequestReadResultMapping, FixtureSchema, SharedFixtures, DecoderBoundaries,
+and ListenerLivenessWhileGameThreadBlocked.
 It requires their exact names once each and binds the raw hash of
 `plugin/UEMCP/Resources/Tests/tcp-transport-cases.json` to the execution evidence.
 After building the staged host, run:

@@ -925,7 +925,50 @@ export class ConnectionManager {
    * @returns {Function} (port, type, params, timeoutMs, metrics?) => Promise
    */
   getTcpTransport() {
-    return this._tcpCommandFn || tcpCommand;
+    const transport = this._tcpCommandFn || tcpCommand;
+    return async (port, type, params, timeoutMs, metrics) => {
+      try {
+        return await transport(port, type, params, timeoutMs, metrics);
+      } catch (error) {
+        if (type !== 'liveness' && error instanceof TcpTransportError
+          && error.code === 'RESPONSE_TIMEOUT' && error.details.connected === true) {
+          error.attachLiveness(await this.probeTcpLiveness(timeoutMs, port));
+        }
+        throw error;
+      }
+    };
+  }
+
+  // Bypass both the queue and the diagnostic wrapper, even for an older plugin.
+  async probeTcpLiveness(timeoutMs = 1500, port = this.config.tcpPortCustom) {
+    try {
+      const reply = await (this._tcpCommandFn || tcpCommand)(port, 'liveness', {}, Math.min(1500, timeoutMs));
+      const wireError = extractWireError(reply);
+      if (wireError) {
+        if (wireError.code === 'UNKNOWN_COMMAND') return { classification: 'unsupported_plugin' };
+        return { classification: 'unresponsive', error_code: wireError.code || 'PLUGIN_ERROR' };
+      }
+      const result = reply?.result;
+      if (result?.alive === true) {
+        if (result.game_thread_stopped === true) return { classification: 'alive_editor_closing' };
+        if (result.game_thread_busy === true) {
+          const { in_flight_command, in_flight_ms, queued_commands } = result;
+          return {
+            classification: 'alive_game_thread_busy',
+            in_flight_command: /^[a-zA-Z0-9_]{1,128}$/.test(String(in_flight_command ?? ''))
+              ? String(in_flight_command) : 'unknown',
+            in_flight_ms: Number.isFinite(in_flight_ms) ? in_flight_ms : null,
+            queued_commands: Number.isInteger(queued_commands) ? queued_commands : null,
+          };
+        }
+        if (result.game_thread_busy === false && result.game_thread_stopped === false) {
+          return { classification: 'alive_game_thread_idle' };
+        }
+      }
+      return { classification: 'unresponsive', error_code: 'INVALID_RESPONSE' };
+    } catch (error) {
+      return { classification: 'unresponsive', error_code: error?.code || 'PROBE_FAILED' };
+    }
   }
 
   /**
@@ -1009,9 +1052,7 @@ export class ConnectionManager {
     const port = this.config.tcpPortCustom;
 
     return this._queue.enqueue(layerKey, async () => {
-      let result;
-
-      const tcpFn = this._tcpCommandFn || tcpCommand;
+      const tcpFn = this.getTcpTransport();
       // E-1 §6 (EN-23): pass the metrics sink only when enabled. Mock seam
       // (config.tcpCommandFn) ignores extra args so test fixtures don't break.
       const metrics = this._metrics.isEnabled() ? this._metrics : null;
@@ -1030,13 +1071,7 @@ export class ConnectionManager {
       }
       opts.beforeDispatch?.();
       if (generation !== this._attachmentGeneration) throw new Error('Project context changed before TCP dispatch');
-      result = await tcpFn(
-        port,
-        type,
-        params,
-        dispatchTimeoutMs,
-        metrics
-      );
+      const result = await tcpFn(port, type, params, dispatchTimeoutMs, metrics);
       if (generation !== this._attachmentGeneration) throw makeOrphanedReplyError('TCP', port, result);
 
       // Normalize error responses — P0-1 (audit 2026-04-12). Three formats exist on the
@@ -1166,7 +1201,7 @@ export class ConnectionManager {
       const error = new Error(message); error.code = code; throw error;
     };
     if (!expected) fail('HTTP owner identity requires an attached .uproject', 'HTTP_TRANSPORT_OWNER_UNVERIFIED');
-    const reply = await (this._tcpCommandFn || tcpCommand)(this.config.tcpPortCustom || 55558, 'get_editor_state', {}, this.config.tcpTimeoutMs || 5000);
+    const reply = await this.getTcpTransport()(this.config.tcpPortCustom || 55558, 'get_editor_state', {}, this.config.tcpTimeoutMs || 5000);
     const state = reply?.result ?? reply;
     const tcp = state?.project_identity ?? state;
     const tcpPath = tcp?.uproject_path;
@@ -1500,7 +1535,7 @@ export class ConnectionManager {
   /** Dial a live layer. Returns what went wrong, or undefined when it answered. */
   async _probeFailure(layerKey) {
     if (layerKey === 'tcp-55558') {
-      const tcpFn = this._tcpCommandFn || tcpCommand;
+      const tcpFn = this.getTcpTransport();
       await tcpFn(this.config.tcpPortCustom, 'ping', {}, 3000);
       return undefined;
     }

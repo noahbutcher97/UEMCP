@@ -3512,7 +3512,7 @@ runner.assert(readOneRequestSource.includes('Result = BuildRequestReadResult(')
   'source guard: production read path delegates result mapping to the invariant-owning builder');
 
 runner.assert(nativeRunnableSource.includes('constexpr double ResponseSendTimeoutSec = 10.0;')
-  && nativeRunnableSource.includes('SendAll(ClientSocket, Framed, ResponseSendTimeoutSec)')
+  && nativeRunnableSource.includes('SendAll(ClientSocket, Framed, ResponseSendTimeoutSec, bRunning)')
   && !nativeRunnableSource.includes('PerConnectionTimeoutSec'),
   'source guard: response sending owns a distinct 10-second timeout constant');
 runner.assert(nativePolicyHeader.includes('inline constexpr int32 MaxHeaderBytes = 512;')

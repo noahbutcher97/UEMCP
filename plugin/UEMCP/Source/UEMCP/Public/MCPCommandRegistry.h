@@ -22,6 +22,10 @@
  * calls outside module startup must either ensure they run pre-thread-create or add a
  * mutex here.
  */
+#if WITH_DEV_AUTOMATION_TESTS
+class FUEMCPListenerLivenessTest;
+#endif
+
 namespace UEMCP
 {
 	/**
@@ -47,6 +51,9 @@ namespace UEMCP
 		void Dispatch(const FString& CommandType, const TSharedPtr<FJsonObject>& Params, TSharedPtr<FJsonObject>& OutResponse) const;
 
 	private:
+#if WITH_DEV_AUTOMATION_TESTS
+		friend class ::FUEMCPListenerLivenessTest;
+#endif
 		FMCPCommandRegistry();
 		void RegisterDefaultHandlers();
 

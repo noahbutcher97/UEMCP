@@ -4,6 +4,7 @@
 #include "GraphActionAuthoring.h"
 #include "MCPCommandRegistry.h"
 #include "MCPServerRunnable.h"
+#include "HAL/PlatformProcess.h"
 #include "MCPThreadMarshal.h"
 #include "SidecarMenuHook.h"
 #include "SidecarSaveHook.h"
@@ -103,7 +104,7 @@ namespace
 		UEMCP::FMCPCommandRegistry::Get();
 
 		UEMCP::SetGameThreadCallsStopped(false);
-		GServerRunnable = new FMCPServerRunnable(GListenerSocket);
+		GServerRunnable = new FMCPServerRunnable(GListenerSocket, UEMCPPort, FPlatformProcess::GetCurrentProcessId());
 		GServerThread = FRunnableThread::Create(GServerRunnable, TEXT("UEMCPServerThread"), 0, TPri_Normal);
 
 		if (!GServerThread)

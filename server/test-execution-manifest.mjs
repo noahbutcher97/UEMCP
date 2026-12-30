@@ -57,12 +57,14 @@ try {
   runner.assert(parseCaseEvidence('noise\nUEMCP_CASE {"name":"case","state":"passed"}\n').length === 1, 'structured case evidence ignores chatter');
   runner.assert(loadTestProfile('node-foundation').suites.length === 2, 'foundation remains a bounded explicit profile');
   runner.assert(loadTestProfile('native-smoke').runner === 'native', 'native smoke profile is separately selected');
-  const transportNames = ['ReceiveClassifier', 'ReceiveDeadlines', 'ReadOneRequestStopping', 'RequestReadResultMapping', 'FixtureSchema', 'SharedFixtures', 'DecoderBoundaries'].map(name => `UEMCP.Transport.${name}`);
+  const transportNames = ['ReceiveClassifier', 'ReceiveDeadlines', 'ReadOneRequestStopping', 'RequestReadResultMapping', 'FixtureSchema', 'SharedFixtures', 'DecoderBoundaries', 'ListenerLivenessWhileGameThreadBlocked'].map(name => `UEMCP.Transport.${name}`);
   const transportResource = 'plugin/UEMCP/Resources/Tests/tcp-transport-cases.json';
   let transport;
   try { transport = loadTestProfile('native-transport'); } catch { /* Assert missing profile without suppressing remaining controls. */ }
-  runner.assert(transport?.runner === 'native' && JSON.stringify(transport.suites) === JSON.stringify([{ name: 'native', cases: transportNames }]) && JSON.stringify(transport.fixturePaths) === JSON.stringify([transportResource]), 'native transport requires the exact seven cases and deployed transport resource');
-  const transportSource = readFileSync(new URL('../plugin/UEMCP/Source/UEMCP/Private/Tests/MCPServerTransportPolicyTests.cpp', import.meta.url), 'utf8');
+  runner.assert(transport?.runner === 'native' && JSON.stringify(transport.suites) === JSON.stringify([{ name: 'native', cases: transportNames }]) && JSON.stringify(transport.fixturePaths) === JSON.stringify([transportResource]), 'native transport requires the exact eight cases and deployed transport resource');
+  const transportSource = ['MCPServerTransportPolicyTests.cpp', 'MCPThreadMarshalTests.cpp']
+    .map(file => readFileSync(new URL(`../plugin/UEMCP/Source/UEMCP/Private/Tests/${file}`, import.meta.url), 'utf8'))
+    .join('\n');
   const registrations = [...transportSource.matchAll(/"(UEMCP\.Transport\.[A-Za-z]+)"/g)].map(match => match[1]);
   runner.assert(JSON.stringify(registrations) === JSON.stringify(transportNames), 'native transport expectations match existing C++ full-name registrations');
   if (transport) {
@@ -72,7 +74,7 @@ try {
       sourceState: transportSourceState, fixtureIdentity: collectFixtureIdentity(REPOSITORY_ROOT, transport.fixturePaths),
       suites: [{ name: 'native', state: 'passed', cases: transportNames.map(name => ({ name, state: 'passed' })) }],
     };
-    runner.assert(validateExecution(transportEvidence, transport, transportSourceState).length === 0, 'transport evidence binds the complete raw resource and seven cases');
+    runner.assert(validateExecution(transportEvidence, transport, transportSourceState).length === 0, 'transport evidence binds the complete raw resource and eight cases');
     // Mutate only an in-memory evidence copy; never modify repository resources.
     const tampered = structuredClone(transportEvidence);
     const resourceBytes = readFileSync(new URL(`../${transportResource}`, import.meta.url));

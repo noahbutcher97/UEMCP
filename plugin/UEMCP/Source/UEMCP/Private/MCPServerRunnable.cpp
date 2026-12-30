@@ -4,6 +4,11 @@
 
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/RunnableThread.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/Event.h"
+#include "Misc/ScopeExit.h"
+#include "MCPThreadMarshal.h"
 #include "Logging.h"
 #include "MCPCommandRegistry.h"
 #include "MCPResponseBuilder.h"
@@ -56,7 +61,7 @@ bool LogSendFailure(
 	return false;
 }
 
-bool SendAll(FSocket* ClientSocket, const TArray<uint8>& Bytes, double TimeoutSec)
+bool SendAll(FSocket* ClientSocket, const TArray<uint8>& Bytes, double TimeoutSec, const FThreadSafeBool& Running)
 {
 	const double StartTime = FPlatformTime::Seconds();
 	ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
@@ -85,6 +90,7 @@ bool SendAll(FSocket* ClientSocket, const TArray<uint8>& Bytes, double TimeoutSe
 	while (TotalSent < Bytes.Num()
 		&& (FPlatformTime::Seconds() - StartTime) < TimeoutSec)
 	{
+		if (!Running) return false;
 		int32 BytesSent = 0;
 		const int32 Remaining = Bytes.Num() - TotalSent;
 		const bool bSent = ClientSocket->Send(
@@ -141,8 +147,111 @@ bool SendAll(FSocket* ClientSocket, const TArray<uint8>& Bytes, double TimeoutSe
 }
 }
 
-FMCPServerRunnable::FMCPServerRunnable(FSocket* InListenerSocket)
-	: ListenerSocket(InListenerSocket)
+// Only the listener enqueues. The worker owns each accepted socket after handoff.
+struct FMCPServerRunnable::FDispatchWorker : FRunnable
+{
+	struct FRequest
+	{
+		FSocket* Client;
+		FString Type;
+		TSharedPtr<FJsonObject> Params;
+	};
+
+	explicit FDispatchWorker(FMCPServerRunnable& InServer) : Server(InServer) {}
+
+	bool Enqueue(FRequest Request)
+	{
+		FScopeLock Lock(&Mutex);
+		// Bound retained request bodies and open sockets while the editor stalls.
+		if (!Server.bRunning || Pending.Num() >= 16) return false;
+		Pending.Add(MoveTemp(Request));
+		Wake->Trigger();
+		return true;
+	}
+
+	virtual uint32 Run() override
+	{
+		for (;;)
+		{
+			Wake->Wait();
+			for (;;)
+			{
+				FRequest Request;
+				{
+					FScopeLock Lock(&Mutex);
+					if (!Server.bRunning) return 0;
+					if (Pending.Num() == 0) break;
+					Request = MoveTemp(Pending[0]);
+					Pending.RemoveAt(0);
+					Active = Request.Type;
+					ActiveSince = FPlatformTime::Seconds();
+				}
+
+				TSharedPtr<FJsonObject> Response;
+				Server.Registry.Dispatch(Request.Type, Request.Params, Response);
+				{
+					FScopeLock Lock(&Mutex);
+					Active.Reset();
+				}
+				if (Server.bRunning) Server.SendResponse(Request.Client, Response);
+				ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Request.Client);
+			}
+		}
+	}
+
+	FMCPServerRunnable& Server;
+	FEventRef Wake{EEventMode::AutoReset};
+	FCriticalSection Mutex;
+	TArray<FRequest> Pending;
+	FString Active;
+	double ActiveSince = 0.0;
+};
+
+TSharedPtr<FJsonObject> FMCPServerRunnable::Liveness() const
+{
+	auto Result = MakeShared<FJsonObject>();
+	Result->SetBoolField(TEXT("alive"), true);
+	Result->SetStringField(TEXT("thread"), TEXT("listener"));
+	Result->SetStringField(TEXT("server"), TEXT("uemcp"));
+	Result->SetNumberField(TEXT("port"), TcpPort);
+	Result->SetNumberField(TEXT("process_id"), ProcessId);
+	Result->SetBoolField(TEXT("game_thread_stopped"), UEMCP::AreGameThreadCallsStopped());
+	Result->SetNumberField(TEXT("uptime_ms"), (FPlatformTime::Seconds() - StartedAt) * 1000.0);
+
+	{
+		FScopeLock Lock(&Worker->Mutex);
+		const bool bBusy = !Worker->Active.IsEmpty();
+		Result->SetBoolField(TEXT("game_thread_busy"), bBusy);
+		Result->SetNumberField(TEXT("queued_commands"), Worker->Pending.Num());
+		Result->SetNumberField(TEXT("in_flight_ms"),
+			bBusy ? (FPlatformTime::Seconds() - Worker->ActiveSince) * 1000.0 : 0.0);
+		if (bBusy)
+		{
+			FString Name = Worker->Active.Left(128);
+			for (TCHAR& Character : Name)
+			{
+				if (!FChar::IsAlnum(Character)) Character = TEXT('_');
+			}
+			Result->SetStringField(TEXT("in_flight_command"), Name);
+		}
+		else
+		{
+			Result->SetField(TEXT("in_flight_command"), MakeShared<FJsonValueNull>());
+		}
+	}
+	TSharedPtr<FJsonObject> Response;
+	UEMCP::BuildSuccessResponse(Response, Result);
+	return Response;
+}
+
+FMCPServerRunnable::FMCPServerRunnable(FSocket* InListenerSocket, int32 InTcpPort, uint32 InProcessId,
+	const UEMCP::FMCPCommandRegistry* InRegistry)
+	: Worker(MakeUnique<FDispatchWorker>(*this))
+	, Registry(InRegistry ? *InRegistry : UEMCP::FMCPCommandRegistry::Get())
+	, TcpPort(InTcpPort)
+	, ProcessId(InProcessId)
+	, StartedAt(FPlatformTime::Seconds())
+	, ListenerSocket(InListenerSocket)
 	, bRunning(true)
 {
 }
@@ -154,7 +263,9 @@ FMCPServerRunnable::~FMCPServerRunnable()
 
 bool FMCPServerRunnable::Init()
 {
-	return ListenerSocket != nullptr;
+	if (!ListenerSocket) return false;
+	DispatchThread.Reset(FRunnableThread::Create(Worker.Get(), TEXT("UEMCPDispatchWorker")));
+	return DispatchThread.IsValid();
 }
 
 uint32 FMCPServerRunnable::Run()
@@ -163,12 +274,6 @@ uint32 FMCPServerRunnable::Run()
 
 	while (bRunning)
 	{
-		if (ListenerSocket == nullptr)
-		{
-			UEMCP_ERROR("listener socket became null; exiting thread");
-			return 1;
-		}
-
 		bool bPending = false;
 		if (ListenerSocket->WaitForPendingConnection(
 			bPending,
@@ -180,10 +285,6 @@ uint32 FMCPServerRunnable::Run()
 				const double AcceptedAtSeconds = FPlatformTime::Seconds();
 				UEMCP_VERBOSE("accepted client connection");
 				ServeOneConnection(ClientSocket, AcceptedAtSeconds);
-				if (ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
-				{
-					SocketSubsystem->DestroySocket(ClientSocket);
-				}
 			}
 			else
 			{
@@ -192,6 +293,14 @@ uint32 FMCPServerRunnable::Run()
 		}
 	}
 
+	Stop();
+	DispatchThread->WaitForCompletion();
+	DispatchThread.Reset();
+	for (const auto& Request : Worker->Pending)
+	{
+		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Request.Client);
+	}
+	Worker->Pending.Reset();
 	UEMCP_LOG("server thread stopping");
 	return 0;
 }
@@ -199,6 +308,7 @@ uint32 FMCPServerRunnable::Run()
 void FMCPServerRunnable::Stop()
 {
 	bRunning = false;
+	Worker->Wake->Trigger();
 }
 
 void FMCPServerRunnable::Exit()
@@ -213,6 +323,11 @@ void FMCPServerRunnable::ServeOneConnection(FSocket* ClientSocket, double Accept
 	{
 		return;
 	}
+
+	ON_SCOPE_EXIT
+	{
+		if (ClientSocket) ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(ClientSocket);
+	};
 
 	ClientSocket->SetNoDelay(true);
 	ClientSocket->SetNonBlocking(true);
@@ -355,6 +470,10 @@ void FMCPServerRunnable::ServeOneConnection(FSocket* ClientSocket, double Accept
 				TEXT("missing or empty 'type' field"),
 				TEXT("MALFORMED_REQUEST"));
 		}
+		else if (CommandType == TEXT("liveness"))
+		{
+			ResponseJson = Liveness();
+		}
 		else
 		{
 			TSharedPtr<FJsonObject> Params;
@@ -365,13 +484,20 @@ void FMCPServerRunnable::ServeOneConnection(FSocket* ClientSocket, double Accept
 			{
 				Params = *ParamsPointer;
 			}
-			UEMCP::FMCPCommandRegistry::Get().Dispatch(
-				CommandType,
-				Params,
-				ResponseJson);
+			if (Worker->Enqueue({ClientSocket, MoveTemp(CommandType), MoveTemp(Params)}))
+			{
+				ClientSocket = nullptr;
+				return;
+			}
+			UEMCP::BuildErrorResponse(ResponseJson, TEXT("Command queue full"), TEXT("SERVER_BUSY"));
 		}
 	}
 
+	if (bRunning) SendResponse(ClientSocket, ResponseJson);
+}
+
+void FMCPServerRunnable::SendResponse(FSocket* ClientSocket, const TSharedPtr<FJsonObject>& ResponseJson)
+{
 	const FString SerializedResponse = UEMCP::SerializeResponse(ResponseJson);
 	FTCHARToUTF8 BodyUtf8(*SerializedResponse);
 	const int32 BodyLength = BodyUtf8.Length();
@@ -392,7 +518,7 @@ void FMCPServerRunnable::ServeOneConnection(FSocket* ClientSocket, double Accept
 		BodyLength);
 
 	const int32 ResponseBytes = Framed.Num();
-	if (SendAll(ClientSocket, Framed, ResponseSendTimeoutSec))
+	if (SendAll(ClientSocket, Framed, ResponseSendTimeoutSec, bRunning))
 	{
 		UEMCP_VERBOSE(
 			"sent %d bytes (framed: %d header + %d body)",
