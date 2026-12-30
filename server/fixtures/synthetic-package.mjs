@@ -1,9 +1,7 @@
-// Writes minimal saved-package headers for offline dependency test fixtures: summary,
-// name table, import table, soft package references, the asset-registry block
-// and its dependency section. No export data is written, so these files are
-// only for readers that stop at the header (list_asset_imports,
-// find_asset_referencers). The layout follows a UE 5.8 editor save: legacy
-// file version -9, UE4 522, UE5 1018 (IMPORT_TYPE_HIERARCHIES).
+// UE 5.8 editor package header for dependency readers. An optional asset
+// writes one export, with the first import as its class and body(fname)
+// supplying the serialized bytes. Custom version keys are on-disk GUIDs.
+// Legacy file version -9, UE4 522, UE5 1018 (IMPORT_TYPE_HIERARCHIES).
 
 import { PACKAGE_FILE_TAG } from '../uasset-parser.mjs';
 
@@ -36,22 +34,23 @@ function bitArray(writer, bits) {
 
 function summaryBytes(fields) {
   const w = new Writer();
-  const engineVersion = () => { w.u16(5).u16(8).u16(0).u32(0).fstring(''); };
-  w.u32(PACKAGE_FILE_TAG).i32(-9).i32(0).i32(UE4_VERSION).i32(UE5_VERSION).i32(0);
+  const engineVersion = () => { w.u16(5).u16(fields.engineMinor).u16(0).u32(0).fstring(''); };
+  w.u32(PACKAGE_FILE_TAG).i32(-9).i32(0).i32(UE4_VERSION).i32(fields.ue5Version).i32(0);
   w.zeros(20).i32(fields.totalHeaderSize);               // SavedHash, TotalHeaderSize
-  w.i32(0);                                               // custom versions
+  w.i32(fields.customVersions.length);
+  for (const [key, version] of fields.customVersions) w.push(key).i32(version);
   w.fstring(fields.packageName).u32(0);                   // PackageName, PackageFlags
   w.i32(fields.nameCount).i32(fields.nameOffset);
   w.i32(0).i32(0);                                        // soft object paths
   w.fstring('');                                          // LocalizationId
   w.i32(0).i32(0);                                        // gatherable text
-  w.i32(0).i32(fields.exportOffset);                      // exports
+  w.i32(fields.exportCount).i32(fields.exportOffset);              // exports
   w.i32(fields.importCount).i32(fields.importOffset);
   w.i32(0).i32(0).i32(0).i32(0);                          // cells
   w.i32(0).i32(0);                                        // MetaDataOffset, DependsOffset
   w.i32(fields.softCount).i32(fields.softOffset);
   w.i32(0).i32(0);                                        // searchable names, thumbnails
-  w.i32(0).i32(0);                                        // import type hierarchies
+  if (fields.ue5Version >= UE5_VERSION) w.i32(0).i32(0);    // import type hierarchies
   w.zeros(16).i32(0);                                     // PersistentGuid, generations
   engineVersion(); engineVersion();
   w.u32(0).i32(0).u32(0).i32(0);                          // compression, chunks, source, cook list
@@ -84,6 +83,11 @@ export function buildSyntheticPackage(spec) {
   for (const row of soft) nameIndex(row.package);
   for (const pkg of build) nameIndex(pkg);
 
+  const fnameBytes = name => new Writer().i32(nameIndex(name)).i32(0).toBuffer();
+  const asset = spec.asset;
+  const payload = asset?.body(fnameBytes);
+  if (asset) nameIndex(asset.name);
+
   const body = (offsets) => {
     const w = new Writer();
     const fname = text => w.i32(nameIndex(text)).i32(0);
@@ -110,22 +114,29 @@ export function buildSyntheticPackage(spec) {
       w.i32(build.length);
       for (const pkg of build) { fname(pkg); w.u32(3); }
     }
+    out.exportOffset = at();
+    if (asset) {
+      w.i32(-1).zeros(12).push(fnameBytes(asset.name)).i32(0).i64(payload.length).i64(offsets.end ?? 0);
+      w.zeros(28).i32(1).i32(0).i32(-1).zeros(16).i64(0).i64(payload.length);
+    }
     out.end = at();
     return { bytes: w.toBuffer(), ...out };
   };
 
-  // Offsets depend on the summary's size, which depends only on the package name.
-  const probe = { totalHeaderSize: 0, packageName: spec.packageName, nameCount: names.length, nameOffset: 0,
+  // Probe the summary before fixing up table and export offsets.
+  const probe = { engineMinor: spec.engineMinor ?? 8, ue5Version: spec.engineMinor === 6 ? 1017 : UE5_VERSION,
+    customVersions: spec.customVersions ?? [], exportCount: asset ? 1 : 0,
+    totalHeaderSize: 0, packageName: spec.packageName, nameCount: names.length, nameOffset: 0,
     exportOffset: 0, importCount: imports.length, importOffset: 0, softCount: soft.length, softOffset: 0,
     assetRegistryDataOffset: 0 };
   const summarySize = summaryBytes(probe).length;
   let layout = body({ summarySize, dependencyDataOffset: 0 });
-  layout = body({ summarySize, dependencyDataOffset: layout.dependencyDataOffset });
+  layout = body({ summarySize, dependencyDataOffset: layout.dependencyDataOffset, end: layout.end });
   const summary = summaryBytes({ ...probe, totalHeaderSize: layout.end, nameOffset: layout.nameOffset,
-    exportOffset: layout.end, importOffset: layout.importOffset, softOffset: layout.softOffset,
+    exportOffset: layout.exportOffset, importOffset: layout.importOffset, softOffset: layout.softOffset,
     assetRegistryDataOffset: layout.assetRegistryDataOffset });
   if (summary.length !== summarySize) throw new Error('summary size changed between passes');
-  return Buffer.concat([summary, layout.bytes]);
+  return Buffer.concat([summary, layout.bytes, ...(asset ? [payload] : [])]);
 }
 
 /**
